@@ -1,63 +1,79 @@
 # Infinall Windows Agent
 
-App **WinUI 3 per Windows 11** che integra Infinall Chat e permette alla chat, tramite MCP, di creare file, compilare progetti, leggere errori e avviare applicazioni nel workspace locale.
+App **WinUI 3 per Windows 11** che integra Infinall Chat (`app.infinall.ai`) e permette alla chat, tramite MCP, di creare file, compilare progetti, leggere errori e avviare applicazioni sul PC.
 
 ## Scaricare l'app già compilata
 
 1. Apri https://github.com/Fraaancy/infinall-windows-agent/actions
-2. Apri l'ultima esecuzione verde di **Build Windows EXE** sul branch `feature/desktop-control-center`.
+2. Apri l'ultima esecuzione verde di **Build Windows EXE** sul branch `main`.
 3. Scarica l'artifact `InfinallWindowsAgent-win-x64-exe`.
-4. Estrai completamente lo ZIP, per esempio in `C:\InfinallWindowsAgent`.
+4. Estrai **completamente** lo ZIP in una cartella fissa, per esempio `C:\InfinallWindowsAgent`.
 5. Avvia `Infinall.WindowsAgent.Desktop.exe`.
 
 Il pacchetto è self-contained: non richiede .NET 8 installato. Non avviare l'EXE dentro lo ZIP e non separarlo dalla cartella `agent`.
 
-## Configurazione iniziale — ngrok (una sola volta)
+## Configurazione iniziale: ngrok (una sola volta)
 
 All'avvio, se è la prima volta, l'app guida in tre passi:
 
-1. **Crea un account gratuito** su [ngrok.com](https://ngrok.com) (basta email o Google/GitHub).
-2. **Copia l'Authtoken** dalla [Dashboard ngrok](https://dashboard.ngrok.com/get-started/your-authtoken).
-3. **Copia il tuo dominio statico** dalla [sezione Domains](https://dashboard.ngrok.com/domains). Ogni account gratuito ha già un dominio assegnato, tipo `abc-def-123.ngrok-free.app`.
+1. **Crea un account gratuito** su [ngrok.com](https://ngrok.com).
+2. **Copia l'Authtoken** dalla [dashboard ngrok](https://dashboard.ngrok.com/get-started/your-authtoken).
+3. **Copia il tuo dominio statico** dalla [sezione Domains](https://dashboard.ngrok.com/domains), tipo `abc-def-123.ngrok-free.app`.
 
-L'app salva le credenziali in locale, le usa automaticamente a ogni riavvio e non le chiede mai più.
-
-Se ngrok non è installato, l'app propone di installarlo con `winget` automaticamente.
+L'app salva tutto in `%LOCALAPPDATA%\InfinallWindowsAgent\desktop-settings.json` e non lo chiede più. Se ngrok non è installato, l'app propone di installarlo con `winget`.
 
 ## Funzionamento automatico
 
-Dopo la configurazione iniziale, a ogni apertura l'app:
+A ogni apertura l'app:
 
 - carica esclusivamente `https://app.infinall.ai`;
-- avvia il server MCP locale;
-- esegue automaticamente le operazioni MCP nel workspace;
-- si connette al tunnel ngrok con il **dominio fisso** (non cambia mai);
-- chiude agente e tunnel quando esci dall'app.
+- avvia il server MCP locale sulla porta 4876 (chiudendo eventuali copie rimaste aperte);
+- apre il tunnel ngrok con il **dominio fisso**;
+- esegue le operazioni MCP automaticamente, senza richieste di conferma;
+- chiude agente e tunnel quando esci.
+
+L'app **non** si avvia con Windows.
 
 ## Collegamento MCP in Infinall
 
-Dopo la configurazione iniziale, una volta per sempre:
+Nel pulsante **Connessione MCP** (in basso nella barra laterale) trovi:
 
-1. L'URL MCP è sempre `https://TUO-DOMINIO.ngrok-free.app/mcp`.
-2. Copia il token dall'icona chiave nella barra laterale.
-3. In Infinall aggiungi un server MCP con nome `Windows 11 Agent`, quell'URL e quel token.
+- **URL MCP**: `https://TUO-DOMINIO.ngrok-free.app/mcp`
+- **Chiave di accesso**
 
-URL e token non cambiano mai: non è necessario aggiornarli.
+In Infinall aggiungi un server MCP con nome `Windows 11 Agent`, quell'URL e quella chiave. URL e chiave non cambiano mai, nemmeno dopo lo spegnimento del PC.
+
+## Se qualcosa non parte
+
+Apri **Connessione MCP**: la finestra mostra lo stato dell'agente, quello del tunnel e l'ultimo errore. Da lì puoi:
+
+- **Riprova connessione**: riavvia agente e tunnel;
+- **Configura ngrok**: reinserisci authtoken e dominio;
+- **Apri registro**: apre `%LOCALAPPDATA%\InfinallWindowsAgent\desktop.log` con tutti i dettagli.
+
+Cause tipiche:
+
+| Messaggio | Cosa fare |
+|---|---|
+| non trovo la cartella `agent` | Estrai tutto lo ZIP, non solo l'exe |
+| porta 4876 occupata | Chiudi il programma che la usa o riavvia il PC |
+| ERR_NGROK_108 / altra sessione | Chiudi le altre sessioni ngrok o riavvia il PC |
+| authtoken non valido | Connessione MCP → Configura ngrok |
+| dominio non riservato | Copia il dominio esatto da dashboard.ngrok.com/domains |
 
 ## Sicurezza
 
-- Token Bearer casuale, generato una volta e salvato in locale.
-- Accesso ai file limitato a `C:\InfinallWorkspace`.
-- Eseguibili limitati dalla allowlist.
+- Chiave Bearer casuale, generata una volta e salvata in locale.
+- Accesso a tutto il file system con i permessi dell'utente Windows (niente elevazione amministrativa).
+- Protezione contro la cancellazione della radice di un disco o dell'intera cartella utente.
 - Comandi avviati senza shell implicita.
-- Nessuna elevazione amministrativa automatica.
+- Il pannello diagnostico (porta 4877) non è esposto dal tunnel.
 
 ## Compilazione manuale
 
 ```powershell
 git clone https://github.com/Fraaancy/infinall-windows-agent.git
 cd infinall-windows-agent
-git checkout feature/desktop-control-center
 .\scripts\publish-windows.ps1 -Runtime win-x64
 ```
 
