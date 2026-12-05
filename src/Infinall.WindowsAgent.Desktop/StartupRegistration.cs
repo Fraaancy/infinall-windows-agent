@@ -1,28 +1,29 @@
-using System;
-using System.IO;
 using Microsoft.Win32;
 
 namespace Infinall.WindowsAgent.Desktop;
 
-/// <summary>Registra l'app per l'avvio automatico dopo l'accesso a Windows.</summary>
+/// <summary>
+/// L'app non deve avviarsi con Windows. Questa classe si limita a rimuovere
+/// la voce di avvio automatico lasciata dalle build precedenti.
+/// URL MCP e chiave di accesso restano comunque fissi: sono salvati su disco
+/// e non dipendono dall'avvio automatico.
+/// </summary>
 internal static class StartupRegistration
 {
     private const string ValueName = "InfinallWindowsAgent";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    public static void Enable()
+    public static void Disable()
     {
         try
         {
-            var executable = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(executable) || !File.Exists(executable)) return;
-
-            using var key = Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
-            key?.SetValue(ValueName, $"\"{executable}\"", RegistryValueKind.String);
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (key?.GetValue(ValueName) is not null)
+                key.DeleteValue(ValueName, throwOnMissingValue: false);
         }
         catch
         {
-            // L'app continua a funzionare anche se una policy aziendale blocca il registro.
+            // Se una policy blocca il registro l'app continua a funzionare normalmente.
         }
     }
 }
