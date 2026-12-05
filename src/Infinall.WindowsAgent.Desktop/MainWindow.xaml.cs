@@ -5,7 +5,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
@@ -25,6 +27,13 @@ public sealed partial class MainWindow : Window
 {
     private static readonly Uri PortalUri = new(DesktopSettings.InfinallAppUrl);
     private const string AgentProcessName = "Infinall.WindowsAgent";
+
+    private enum TunnelOutcome
+    {
+        Online,
+        FlagRejected,
+        Failed
+    }
 
     private readonly DesktopSettings _settings = DesktopSettings.LoadOrCreate();
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -149,8 +158,7 @@ public sealed partial class MainWindow : Window
 
     private async Task<string?> StartAgentAsync()
     {
-        // Un agente rimasto aperto da una sessione precedente può avere un token o un codice vecchio:
-        // lo chiudo sempre e ne avvio uno nuovo.
+        // Un agente rimasto aperto da una sessione precedente può avere un token vecchio: lo chiudo sempre.
         KillProcessesByName(AgentProcessName, "agent");
         await Task.Delay(400);
 
@@ -286,7 +294,7 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        DesktopLog.Write("tunnel", $"ngrok trovato: {ngrok}");
+        DesktopLog.Write("tunnel", $"ngrok trovato: {ngrok} (versione: {await ReadNgrokVersionAsync(ngrok)})");
 
         if (!_settings.NgrokConfigured)
         {
@@ -316,11 +324,20 @@ public sealed partial class MainWindow : Window
 
         if (install != ContentDialogResult.Primary) return null;
 
+        SetTunnelState("Installazione ngrok in corso...", false);
+        var output = await RunWingetAsync("install");
+        DesktopLog.Write("tunnel", "winget install ngrok: " + Shorten(output, 600));
+
+        var ngrok = FindNgrok();
+        if (ngrok is null)
+            await ShowMessageAsync("Installazione non riuscita", "Installa ngrok da https://ngrok.com/download e poi apri Connessione MCP → Riprova.");
+        return ngrok;
+    }
+
+    private static async Task<string> RunWingetAsync(string verb)
+    {
         try
         {
-            SetTunnelState("Installazione ngrok in corso...", false);
-            DesktopLog.Write("tunnel", "Installo ngrok con winget");
-
             var info = new ProcessStartInfo
             {
                 FileName = "winget",
@@ -329,28 +346,45 @@ public sealed partial class MainWindow : Window
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            foreach (var arg in new[] { "install", "--id", "Ngrok.Ngrok", "-e", "--accept-package-agreements", "--accept-source-agreements", "--silent" })
+            foreach (var arg in new[] { verb, "--id", "Ngrok.Ngrok", "-e", "--accept-package-agreements", "--accept-source-agreements", "--silent" })
                 info.ArgumentList.Add(arg);
 
             using var proc = Process.Start(info);
-            if (proc is not null)
-            {
-                var output = await proc.StandardOutput.ReadToEndAsync();
-                await proc.WaitForExitAsync();
-                DesktopLog.Write("tunnel", $"winget terminato (codice {proc.ExitCode}): {Shorten(output, 600)}");
-            }
+            if (proc is null) return "winget non disponibile.";
 
-            var ngrok = FindNgrok();
-            if (ngrok is null)
-                await ShowMessageAsync("Installazione non riuscita", "Installa ngrok da https://ngrok.com/download e poi apri Connessione MCP → Riprova.");
-            return ngrok;
+            var stdout = await proc.StandardOutput.ReadToEndAsync();
+            var stderr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            return $"codice {proc.ExitCode}: {stdout} {stderr}";
         }
         catch (Exception ex)
         {
             DesktopLog.Write("tunnel", ex);
-            await ShowMessageAsync("Errore installazione ngrok", ex.Message);
-            return null;
+            return ex.Message;
         }
+    }
+
+    private static async Task<string> ReadNgrokVersionAsync(string ngrok)
+    {
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = ngrok,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            info.ArgumentList.Add("version");
+
+            using var proc = Process.Start(info);
+            if (proc is null) return "sconosciuta";
+            var stdout = await proc.StandardOutput.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            return Shorten(stdout, 80);
+        }
+        catch { return "sconosciuta"; }
     }
 
     private async Task<bool> ShowNgrokSetupDialogAsync()
@@ -399,6 +433,10 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Le versioni recenti di ngrok vogliono --url, quelle precedenti --domain.
+    /// Se il primo formato viene rifiutato, riprovo automaticamente con l'altro.
+    /// </summary>
     private async Task StartNgrokTunnelAsync(string ngrok)
     {
         StopProcess(_tunnelProcess);
@@ -406,9 +444,45 @@ public sealed partial class MainWindow : Window
 
         // Il piano gratuito ammette una sola sessione: chiudo eventuali ngrok rimasti aperti.
         KillProcessesByName("ngrok", "tunnel");
-        await Task.Delay(500);
+        await Task.Delay(600);
 
         var domain = _settings.NormalizedNgrokDomain;
+        var styles = new[] { $"--url=https://{domain}", $"--domain={domain}" };
+
+        for (var attempt = 0; attempt < styles.Length; attempt++)
+        {
+            var outcome = await TryStartTunnelAsync(ngrok, styles[attempt], domain);
+
+            if (outcome == TunnelOutcome.Online)
+            {
+                SetTunnelState($"Attivo · {domain}", true);
+                DesktopLog.Write("tunnel", "Tunnel raggiungibile da Internet.");
+                await VerifyMcpThroughTunnelAsync(domain);
+                return;
+            }
+
+            if (outcome == TunnelOutcome.FlagRejected && attempt + 1 < styles.Length)
+            {
+                DesktopLog.Write("tunnel", $"ngrok ha rifiutato '{styles[attempt]}', riprovo con '{styles[attempt + 1]}'.");
+                SetTunnelState("Riprovo con un formato compatibile...", false);
+                KillProcessesByName("ngrok", "tunnel");
+                await Task.Delay(600);
+                continue;
+            }
+
+            if (outcome == TunnelOutcome.FlagRejected)
+            {
+                var message = "la tua versione di ngrok non accetta né --url né --domain. Aggiornala da Connessione MCP → Aggiorna ngrok.";
+                _lastError = message;
+                SetTunnelState("Tunnel non avviato: " + message, false);
+            }
+
+            return;
+        }
+    }
+
+    private async Task<TunnelOutcome> TryStartTunnelAsync(string ngrok, string domainFlag, string domain)
+    {
         lock (_tunnelOutput) _tunnelOutput.Clear();
 
         var info = new ProcessStartInfo
@@ -420,76 +494,129 @@ public sealed partial class MainWindow : Window
             RedirectStandardError = true
         };
         info.ArgumentList.Add("http");
-        info.ArgumentList.Add($"--url=https://{domain}");
+        info.ArgumentList.Add(domainFlag);
         info.ArgumentList.Add("--log=stdout");
         info.ArgumentList.Add("--log-format=logfmt");
         info.ArgumentList.Add($"127.0.0.1:{_settings.McpPort}");
 
-        DesktopLog.Write("tunnel", $"Avvio ngrok verso https://{domain} → 127.0.0.1:{_settings.McpPort}");
+        DesktopLog.Write("tunnel", $"Avvio: ngrok http {domainFlag} 127.0.0.1:{_settings.McpPort}");
 
+        Process process;
         try
         {
-            _tunnelProcess = new Process { StartInfo = info, EnableRaisingEvents = true };
-            _tunnelProcess.OutputDataReceived += (_, e) => Capture(_tunnelOutput, "ngrok", e.Data);
-            _tunnelProcess.ErrorDataReceived += (_, e) => Capture(_tunnelOutput, "ngrok!", e.Data);
-            var started = _tunnelProcess;
-            _tunnelProcess.Exited += (_, _) =>
-            {
-                var reason = ExplainNgrokError(LastLines(_tunnelOutput, 6));
-                DesktopLog.Write("tunnel", $"ngrok terminato (codice {SafeExitCode(started)}). {reason}");
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_closing || !ReferenceEquals(started, _tunnelProcess)) return;
-                    _lastError = reason;
-                    SetTunnelState("Tunnel chiuso: " + reason, false);
-                });
-            };
-
-            _tunnelProcess.Start();
-            _tunnelProcess.BeginOutputReadLine();
-            _tunnelProcess.BeginErrorReadLine();
+            process = new Process { StartInfo = info, EnableRaisingEvents = true };
+            process.OutputDataReceived += (_, e) => Capture(_tunnelOutput, "ngrok", e.Data);
+            process.ErrorDataReceived += (_, e) => Capture(_tunnelOutput, "ngrok!", e.Data);
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
         }
         catch (Win32Exception ex)
         {
             DesktopLog.Write("tunnel", ex);
+            _lastError = ex.Message;
             SetTunnelState("Impossibile avviare ngrok: " + ex.Message, false);
-            return;
+            return TunnelOutcome.Failed;
         }
 
+        _tunnelProcess = process;
         SetTunnelState("Connessione a ngrok...", false);
 
-        var reachable = await WaitForTunnelAsync(domain, _tunnelProcess);
-        if (_tunnelProcess.HasExited) return; // lo stato è già impostato dal gestore Exited
-
-        if (reachable)
-        {
-            SetTunnelState($"Attivo · {domain}", true);
-            DesktopLog.Write("tunnel", "Tunnel raggiungibile da Internet.");
-        }
-        else
-        {
-            SetTunnelState($"ngrok avviato ma {domain} non risponde ancora · controlla il dominio", false);
-            DesktopLog.Write("tunnel", "Tunnel avviato ma /health non raggiungibile. " + LastLines(_tunnelOutput, 6));
-        }
-    }
-
-    private async Task<bool> WaitForTunnelAsync(string domain, Process tunnel)
-    {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
         client.DefaultRequestHeaders.Add("ngrok-skip-browser-warning", "1");
 
-        for (var i = 0; i < 30; i++)
+        for (var i = 0; i < 30 && !process.HasExited; i++)
         {
             await Task.Delay(700);
-            if (tunnel.HasExited) return false;
             try
             {
                 using var response = await client.GetAsync($"https://{domain}/health");
-                if (response.IsSuccessStatusCode) return true;
+                if (response.IsSuccessStatusCode)
+                {
+                    HookTunnelExit(process);
+                    return TunnelOutcome.Online;
+                }
             }
             catch { }
         }
-        return false;
+
+        if (!process.HasExited)
+        {
+            var hint = ExplainNgrokError(AllLines(_tunnelOutput));
+            _lastError = hint;
+            SetTunnelState($"ngrok è avviato ma {domain} non risponde · {hint}", false);
+            DesktopLog.Write("tunnel", "Tunnel avviato ma /health non raggiungibile. " + AllLines(_tunnelOutput));
+            HookTunnelExit(process);
+            return TunnelOutcome.Failed;
+        }
+
+        var output = AllLines(_tunnelOutput);
+        DesktopLog.Write("tunnel", $"ngrok terminato (codice {SafeExitCode(process)}). Output: {Shorten(output, 1500)}");
+
+        if (IsFlagRejection(output)) return TunnelOutcome.FlagRejected;
+
+        var reason = ExplainNgrokError(output);
+        _lastError = reason;
+        SetTunnelState("Tunnel chiuso: " + reason, false);
+        return TunnelOutcome.Failed;
+    }
+
+    private void HookTunnelExit(Process process)
+    {
+        process.Exited += (_, _) =>
+        {
+            var reason = ExplainNgrokError(AllLines(_tunnelOutput));
+            DesktopLog.Write("tunnel", $"ngrok terminato (codice {SafeExitCode(process)}). {reason}");
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closing || !ReferenceEquals(process, _tunnelProcess)) return;
+                _lastError = reason;
+                SetTunnelState("Tunnel chiuso: " + reason, false);
+            });
+        };
+    }
+
+    /// <summary>
+    /// Controlla che Infinall possa davvero parlare con l'agente attraverso il tunnel:
+    /// una risposta HTML significa che ngrok ha restituito la sua pagina di avviso.
+    /// </summary>
+    private async Task VerifyMcpThroughTunnelAsync(string domain)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _settings.AccessToken);
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
+
+            const string body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"infinall-desktop\",\"version\":\"1.0\"}}}";
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync($"https://{domain}/mcp", content);
+            var text = await response.Content.ReadAsStringAsync();
+
+            if (response.IsSuccessStatusCode && text.Contains("protocolVersion", StringComparison.OrdinalIgnoreCase))
+            {
+                DesktopLog.Write("mcp", "Verifica MCP riuscita attraverso il tunnel.");
+                SetTunnelState($"Attivo e verificato · {domain}", true);
+                return;
+            }
+
+            string problem;
+            if (text.Contains("<html", StringComparison.OrdinalIgnoreCase))
+                problem = "ngrok ha risposto con una pagina web al posto dell'agente.";
+            else if ((int)response.StatusCode == 401)
+                problem = "chiave di accesso rifiutata: ricopiala in Infinall da Connessione MCP.";
+            else
+                problem = $"risposta inattesa ({(int)response.StatusCode}): {Shorten(text, 160)}";
+
+            _lastError = problem;
+            DesktopLog.Write("mcp", "Verifica MCP non riuscita: " + problem);
+            SetTunnelState($"Tunnel attivo ma MCP non risponde · {problem}", false);
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write("mcp", ex);
+            _lastError = ex.Message;
+        }
     }
 
     /// <summary>
@@ -504,7 +631,10 @@ public sealed partial class MainWindow : Window
         var userPath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? string.Empty;
         var machinePath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) ?? string.Empty;
         foreach (var dir in (path + ";" + userPath + ";" + machinePath).Split(';', StringSplitOptions.RemoveEmptyEntries))
-            candidates.Add(Path.Combine(Environment.ExpandEnvironmentVariables(dir.Trim()), "ngrok.exe"));
+        {
+            try { candidates.Add(Path.Combine(Environment.ExpandEnvironmentVariables(dir.Trim()), "ngrok.exe")); }
+            catch { }
+        }
 
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         candidates.Add(Path.Combine(local, "Microsoft", "WinGet", "Links", "ngrok.exe"));
@@ -536,18 +666,52 @@ public sealed partial class MainWindow : Window
         return null;
     }
 
+    /// <summary>ngrok stampa il proprio testo di aiuto quando un parametro non esiste.</summary>
+    private static bool IsFlagRejection(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return false;
+        return output.Contains("unknown flag", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("unknown shorthand", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("flag provided but not defined", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("TERMS OF SERVICE", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("ngrok exposes local networked services", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("EXAMPLES:", StringComparison.Ordinal);
+    }
+
     private static string ExplainNgrokError(string output)
     {
+        output = StripHelpText(output);
         if (string.IsNullOrWhiteSpace(output)) return "ngrok si è chiuso senza messaggi.";
-        if (output.Contains("ERR_NGROK_108")) return "c'è già un'altra sessione ngrok aperta sul tuo account (chiudila o riavvia il PC).";
-        if (output.Contains("ERR_NGROK_105") || output.Contains("ERR_NGROK_107") || output.Contains("authtoken", StringComparison.OrdinalIgnoreCase))
+        if (output.Contains("ERR_NGROK_108")) return "c'è già un'altra sessione ngrok aperta sul tuo account: chiudila dalla dashboard o riavvia il PC.";
+        if (output.Contains("ERR_NGROK_105") || output.Contains("ERR_NGROK_107"))
             return "authtoken ngrok non valido. Apri Connessione MCP → Configura ngrok e reincollalo.";
         if (output.Contains("ERR_NGROK_320") || output.Contains("ERR_NGROK_319") || output.Contains("ERR_NGROK_313"))
             return "dominio non tuo o non riservato. Copia il dominio esatto da dashboard.ngrok.com/domains.";
         if (output.Contains("ERR_NGROK_334")) return "il dominio è già in uso da un'altra sessione ngrok.";
-        if (output.Contains("unknown flag") || output.Contains("flag provided but not defined"))
-            return "versione di ngrok troppo vecchia. Aggiornala con: winget upgrade Ngrok.Ngrok";
+        if (output.Contains("failed to reconnect", StringComparison.OrdinalIgnoreCase))
+            return "ngrok non riesce a raggiungere Internet: controlla rete, VPN o firewall.";
         return Shorten(output, 240);
+    }
+
+    /// <summary>Toglie il manuale di ngrok dall'output, così resta solo l'errore vero.</summary>
+    private static string StripHelpText(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return string.Empty;
+
+        var markers = new[] { "USAGE:", "DESCRIPTION:", "ngrok exposes local networked services", "TERMS OF SERVICE", "EXAMPLES:", "Usage:" };
+        var cut = output.Length;
+        foreach (var marker in markers)
+        {
+            var index = output.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index >= 0 && index < cut) cut = index;
+        }
+
+        var head = output[..cut].Trim(' ', '|', '\t');
+        if (!string.IsNullOrWhiteSpace(head)) return head;
+
+        return output.Contains("unknown flag", StringComparison.OrdinalIgnoreCase)
+            ? "ngrok ha rifiutato un parametro: versione troppo vecchia."
+            : string.Empty;
     }
 
     // ---------------------------------------------------------------- Barra laterale
@@ -555,16 +719,6 @@ public sealed partial class MainWindow : Window
     private void Home_Click(object sender, RoutedEventArgs e) => InfinallWeb.Source = PortalUri;
 
     private void Reload_Click(object sender, RoutedEventArgs e) => InfinallWeb.Reload();
-
-    private async void Workspace_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var folder = await StorageFolder.GetFolderFromPathAsync(_settings.Workspace);
-            await Windows.System.Launcher.LaunchFolderAsync(folder);
-        }
-        catch (Exception ex) { await ShowMessageAsync("Cartella non disponibile", ex.Message); }
-    }
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -606,19 +760,21 @@ public sealed partial class MainWindow : Window
             Text = url ?? "Configura ngrok per ottenere l'URL fisso",
             IsReadOnly = true
         });
-        content.Children.Add(new TextBox
+        content.Children.Add(new PasswordBox
         {
             Header = "Chiave di accesso (fissa)",
-            Text = _settings.AccessToken,
-            IsReadOnly = true
+            Password = _settings.AccessToken,
+            PasswordRevealMode = PasswordRevealMode.Peek
         });
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var retry = new Button { Content = "Riprova connessione" };
+        var retry = new Button { Content = "Riprova" };
         var configure = new Button { Content = "Configura ngrok" };
+        var update = new Button { Content = "Aggiorna ngrok" };
         var openLog = new Button { Content = "Apri registro" };
         actions.Children.Add(retry);
         actions.Children.Add(configure);
+        actions.Children.Add(update);
         actions.Children.Add(openLog);
         content.Children.Add(actions);
 
@@ -644,6 +800,7 @@ public sealed partial class MainWindow : Window
         string? followUp = null;
         retry.Click += (_, _) => { followUp = "retry"; dialog.Hide(); };
         configure.Click += (_, _) => { followUp = "configure"; dialog.Hide(); };
+        update.Click += (_, _) => { followUp = "update"; dialog.Hide(); };
         openLog.Click += (_, _) => { followUp = "log"; dialog.Hide(); };
 
         var result = await ShowDialogAsync(dialog);
@@ -657,6 +814,13 @@ public sealed partial class MainWindow : Window
                 break;
             case "configure":
                 if (await ShowNgrokSetupDialogAsync()) _ = StartServicesAsync();
+                break;
+            case "update":
+                SetTunnelState("Aggiornamento ngrok in corso...", false);
+                var output = await RunWingetAsync("upgrade");
+                DesktopLog.Write("tunnel", "winget upgrade ngrok: " + Shorten(output, 600));
+                await ShowMessageAsync("Aggiornamento ngrok", "Aggiornamento completato. Riavvio il tunnel.");
+                _ = StartServicesAsync();
                 break;
             case "log":
                 OpenLog();
@@ -724,9 +888,13 @@ public sealed partial class MainWindow : Window
     {
         _tunnelStatus = message;
         DesktopLog.Write("stato", "Tunnel: " + message);
-        McpStatusDot.Fill = new SolidColorBrush(connected
-            ? ColorHelper.FromArgb(255, 76, 195, 138)
-            : ColorHelper.FromArgb(255, 232, 93, 77));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closing) return;
+            McpStatusDot.Fill = new SolidColorBrush(connected
+                ? ColorHelper.FromArgb(255, 76, 195, 138)
+                : ColorHelper.FromArgb(255, 232, 93, 77));
+        });
     }
 
     private void Fail(string scope, string title, string detail)
@@ -742,7 +910,7 @@ public sealed partial class MainWindow : Window
         lock (buffer)
         {
             buffer.Enqueue(line);
-            while (buffer.Count > 40) buffer.Dequeue();
+            while (buffer.Count > 80) buffer.Dequeue();
         }
         DesktopLog.Write(scope, line);
     }
@@ -755,23 +923,31 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private static string AllLines(Queue<string> buffer)
+    {
+        lock (buffer)
+        {
+            return string.Join(" | ", buffer);
+        }
+    }
+
     private static string Shorten(string text, int max)
     {
         text = (text ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
         return text.Length <= max ? text : text[..max] + "…";
     }
 
-    private static string SafeExitCode(Process? process)
+    private static int SafeExitCode(Process? process)
     {
-        try { return process is { HasExited: true } ? process.ExitCode.ToString() : "?"; }
-        catch { return "?"; }
+        try { return process is { HasExited: true } ? process.ExitCode : -1; }
+        catch { return -1; }
     }
 
     private static bool IsPortFree(int port)
     {
         try
         {
-            var listener = new TcpListener(System.Net.IPAddress.Loopback, port);
+            using var listener = new TcpListener(System.Net.IPAddress.Loopback, port);
             listener.Start();
             listener.Stop();
             return true;
@@ -781,48 +957,92 @@ public sealed partial class MainWindow : Window
 
     private static void KillProcessesByName(string name, string scope)
     {
-        foreach (var process in Process.GetProcessesByName(name))
+        try
         {
-            try
+            foreach (var process in Process.GetProcessesByName(name))
             {
-                if (process.Id == Environment.ProcessId) continue;
+                try
+                {
+                    if (process.Id == Environment.ProcessId) continue;
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(3000);
+                    DesktopLog.Write(scope, $"Chiuso processo rimasto aperto: {name} (pid {process.Id}).");
+                }
+                catch (Exception ex) { DesktopLog.Write(scope, $"Impossibile chiudere {name}: {ex.Message}"); }
+                finally { process.Dispose(); }
+            }
+        }
+        catch (Exception ex) { DesktopLog.Write(scope, ex); }
+    }
+
+    private static void StopProcess(Process? process)
+    {
+        if (process is null) return;
+        try
+        {
+            if (!process.HasExited)
+            {
                 process.Kill(entireProcessTree: true);
                 process.WaitForExit(3000);
-                DesktopLog.Write(scope, $"Chiuso processo rimasto aperto: {name} (PID {process.Id}).");
             }
-            catch (Exception ex)
-            {
-                DesktopLog.Write(scope, $"Impossibile chiudere {name} (PID {process.Id}): {ex.Message}");
-            }
-            finally
-            {
-                process.Dispose();
-            }
+        }
+        catch { }
+        finally
+        {
+            try { process.Dispose(); } catch { }
         }
     }
 
     private static void CopyText(string text)
     {
-        var package = new DataPackage();
-        package.SetText(text);
-        Clipboard.SetContent(package);
-        Clipboard.Flush();
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(text ?? string.Empty);
+            Clipboard.SetContent(package);
+        }
+        catch (Exception ex) { DesktopLog.Write("app", ex); }
     }
 
-    /// <summary>WinUI permette una sola finestra di dialogo alla volta: le metto in coda.</summary>
+    private Task ShowMessageAsync(string title, string message) => ShowDialogAsync(new ContentDialog
+    {
+        Title = title,
+        Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+        CloseButtonText = "Chiudi"
+    });
+
+    /// <summary>WinUI ammette una sola ContentDialog per volta: le metto in coda.</summary>
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
     {
+        if (_closing) return ContentDialogResult.None;
+
         await _dialogGate.WaitAsync();
         try
         {
-            if (_closing) return ContentDialogResult.None;
-            dialog.XamlRoot = RootGrid.XamlRoot;
-            return await dialog.ShowAsync();
-        }
-        catch (Exception ex)
-        {
-            DesktopLog.Write("dialog", ex);
-            return ContentDialogResult.None;
+            var completion = new TaskCompletionSource<ContentDialogResult>();
+            var queued = DispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    if (_closing || Content?.XamlRoot is null)
+                    {
+                        completion.TrySetResult(ContentDialogResult.None);
+                        return;
+                    }
+
+                    dialog.XamlRoot = Content.XamlRoot;
+                    dialog.RequestedTheme = ElementTheme.Dark;
+                    completion.TrySetResult(await dialog.ShowAsync());
+                }
+                catch (Exception ex)
+                {
+                    DesktopLog.Write("dialog", ex);
+                    completion.TrySetResult(ContentDialogResult.None);
+                }
+            });
+
+            if (!queued) return ContentDialogResult.None;
+            return await completion.Task;
         }
         finally
         {
@@ -830,29 +1050,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task ShowMessageAsync(string title, string message)
-    {
-        await ShowDialogAsync(new ContentDialog
-        {
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
-            CloseButtonText = "OK"
-        });
-    }
-
     private void Window_Closed(object sender, WindowEventArgs args)
     {
         _closing = true;
-        DesktopLog.Write("app", "Chiusura app: fermo tunnel e agente.");
+        DesktopLog.Write("app", "Chiusura app: fermo agente e tunnel.");
         StopProcess(_tunnelProcess);
         StopProcess(_agentProcess);
+        KillProcessesByName("ngrok", "tunnel");
+        KillProcessesByName(AgentProcessName, "agent");
         _http.Dispose();
-    }
-
-    private static void StopProcess(Process? process)
-    {
-        if (process is null) return;
-        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-        catch { }
     }
 }
