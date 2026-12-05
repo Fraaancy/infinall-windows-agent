@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.Storage;
 using Windows.System;
 using WinRT.Interop;
 
@@ -30,6 +31,7 @@ public sealed partial class MainWindow : Window
     private Process? _tunnelProcess;
     private string? _mcpUrl;
     private bool _closing;
+    private bool _controlPanelVisible = true;
 
     public MainWindow()
     {
@@ -51,10 +53,16 @@ public sealed partial class MainWindow : Window
     private void ConfigureWindow()
     {
         _appWindow.Resize(new SizeInt32(1500, 920));
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleBarDragRegion);
 
         var titleBar = _appWindow.TitleBar;
+        titleBar.ButtonForegroundColor = Colors.White;
+        titleBar.ButtonInactiveForegroundColor = ColorHelper.FromArgb(255, 150, 150, 155);
         titleBar.ButtonBackgroundColor = Colors.Transparent;
         titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        titleBar.ButtonHoverBackgroundColor = ColorHelper.FromArgb(255, 53, 53, 57);
+        titleBar.ButtonPressedBackgroundColor = ColorHelper.FromArgb(255, 65, 65, 70);
     }
 
     private void Window_Activated(object sender, WindowActivatedEventArgs args)
@@ -77,12 +85,12 @@ public sealed partial class MainWindow : Window
             var agentReady = await EnsureAgentAsync();
             if (agentReady)
             {
-                SetAgentState($"Agente attivo • {_settings.Workspace}", true);
+                SetAgentState("Attivo", true);
                 PanelWeb.Source = new Uri($"http://127.0.0.1:{_settings.PanelPort}/");
             }
             else
             {
-                SetAgentState("Avvio agente non riuscito", false);
+                SetAgentState("Avvio non riuscito", false);
                 await ShowMessageAsync("Agente non disponibile", "Il componente MCP non è stato trovato o non si è avviato. Scarica il pacchetto completo prodotto da GitHub Actions.");
             }
         }
@@ -198,6 +206,41 @@ public sealed partial class MainWindow : Window
         catch (TaskCanceledException) { return false; }
     }
 
+    private void Home_Click(object sender, RoutedEventArgs e) => Navigate(_settings.PortalUrl);
+
+    private void Panel_Click(object sender, RoutedEventArgs e)
+    {
+        _controlPanelVisible = !_controlPanelVisible;
+        ControlPanelBorder.Visibility = _controlPanelVisible ? Visibility.Visible : Visibility.Collapsed;
+        ControlPanelColumn.Width = _controlPanelVisible ? new GridLength(355) : new GridLength(0);
+    }
+
+    private async void Workspace_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folder = await StorageFolder.GetFolderFromPathAsync(_settings.Workspace);
+            await Launcher.LaunchFolderAsync(folder);
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("Workspace non disponibile", ex.Message);
+        }
+    }
+
+    private async void Settings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folder = await StorageFolder.GetFolderFromPathAsync(DesktopSettings.SettingsDirectory);
+            await Launcher.LaunchFolderAsync(folder);
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("Impostazioni non disponibili", ex.Message);
+        }
+    }
+
     private void Back_Click(object sender, RoutedEventArgs e)
     {
         if (InfinallWeb.CanGoBack) InfinallWeb.GoBack();
@@ -238,14 +281,14 @@ public sealed partial class MainWindow : Window
     private void CopyToken_Click(object sender, RoutedEventArgs e)
     {
         CopyText(_settings.AccessToken);
-        AgentStatus.Text = "Token copiato negli appunti";
+        AgentStatus.Text = "Token copiato";
     }
 
     private void CopyUrl_Click(object sender, RoutedEventArgs e)
     {
         if (_mcpUrl is null) return;
         CopyText(_mcpUrl);
-        TunnelStatus.Text = "URL MCP copiato: " + _mcpUrl;
+        TunnelStatus.Text = "URL MCP copiato";
     }
 
     private async void TunnelButton_Click(object sender, RoutedEventArgs e)
@@ -256,7 +299,7 @@ public sealed partial class MainWindow : Window
             _tunnelProcess = null;
             _mcpUrl = null;
             TunnelButtonText.Text = "Avvia tunnel";
-            TunnelStatus.Text = "Tunnel: spento";
+            TunnelStatus.Text = "Tunnel spento";
             CopyUrlButton.IsEnabled = false;
             return;
         }
@@ -282,7 +325,7 @@ public sealed partial class MainWindow : Window
             {
                 if (_closing) return;
                 TunnelButtonText.Text = "Avvia tunnel";
-                TunnelStatus.Text = "Tunnel: terminato";
+                TunnelStatus.Text = "Tunnel terminato";
                 CopyUrlButton.IsEnabled = false;
             });
 
@@ -290,7 +333,7 @@ public sealed partial class MainWindow : Window
             _tunnelProcess.BeginOutputReadLine();
             _tunnelProcess.BeginErrorReadLine();
             TunnelButtonText.Text = "Ferma tunnel";
-            TunnelStatus.Text = "Tunnel: connessione in corso...";
+            TunnelStatus.Text = "Connessione...";
         }
         catch (Win32Exception)
         {
@@ -307,7 +350,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             _mcpUrl = match.Value.TrimEnd('/') + "/mcp";
-            TunnelStatus.Text = "Tunnel attivo: " + _mcpUrl;
+            TunnelStatus.Text = "Tunnel attivo";
             CopyUrlButton.IsEnabled = true;
         });
     }
@@ -315,7 +358,7 @@ public sealed partial class MainWindow : Window
     private void SetAgentState(string message, bool healthy)
     {
         AgentStatus.Text = message;
-        AgentDot.Fill = new SolidColorBrush(healthy ? ColorHelper.FromArgb(255, 15, 123, 15) : ColorHelper.FromArgb(255, 196, 43, 28));
+        AgentDot.Fill = new SolidColorBrush(healthy ? ColorHelper.FromArgb(255, 76, 195, 138) : ColorHelper.FromArgb(255, 232, 93, 77));
     }
 
     private static void CopyText(string text)

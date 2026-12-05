@@ -8,9 +8,14 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
-            <SolidColorBrush x:Key="AgentAccentBrush" Color="#6D5DFB" />
+            <SolidColorBrush x:Key="AgentAccentBrush" Color="#8B7CF6" />
             <SolidColorBrush x:Key="AgentDangerBrush" Color="#C42B1C" />
-            <SolidColorBrush x:Key="AgentSuccessBrush" Color="#0F7B0F" />
+            <SolidColorBrush x:Key="AgentSuccessBrush" Color="#4CC38A" />
+            <SolidColorBrush x:Key="ShellBackgroundBrush" Color="#202023" />
+            <SolidColorBrush x:Key="ShellLayerBrush" Color="#29292C" />
+            <SolidColorBrush x:Key="ShellCardBrush" Color="#333336" />
+            <SolidColorBrush x:Key="ShellStrokeBrush" Color="#3B3B3F" />
+            <SolidColorBrush x:Key="ShellMutedTextBrush" Color="#B7B7BD" />
 
             <Style x:Key="ToolbarButtonStyle" TargetType="Button">
                 <Setter Property="MinHeight" Value="36" />
@@ -18,11 +23,31 @@
                 <Setter Property="CornerRadius" Value="8" />
             </Style>
 
-            <Style x:Key="StatusPillStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Style x:Key="SidebarButtonStyle" TargetType="Button">
+                <Setter Property="Width" Value="40" />
+                <Setter Property="Height" Value="40" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+
+            <Style x:Key="ActiveSidebarButtonStyle" TargetType="Button" BasedOn="{StaticResource SidebarButtonStyle}">
+                <Setter Property="Background" Value="#3A3A3E" />
+                <Setter Property="Foreground" Value="White" />
+            </Style>
+
+            <Style x:Key="ShellCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{StaticResource ShellCardBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource ShellStrokeBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="CornerRadius" Value="9" />
+                <Setter Property="Padding" Value="14,11" />
+            </Style>
+
+            <Style x:Key="StatusPillStyle" TargetType="Border" BasedOn="{StaticResource ShellCardStyle}">
                 <Setter Property="Padding" Value="10,6" />
             </Style>
         </ResourceDictionary>
