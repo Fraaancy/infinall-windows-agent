@@ -1,10 +1,11 @@
-name: Build
+name: Build Windows EXE
 
 on:
   push:
     branches: [main, develop, "feature/**"]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,19 +15,27 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - name: Restore
-        run: dotnet restore .\Infinall.WindowsAgent.sln
-      - name: Build
-        run: dotnet build .\Infinall.WindowsAgent.sln -c Release --no-restore
-      - name: Publish portable package
+
+      - name: Restore server
+        run: dotnet restore .\src\Infinall.WindowsAgent\Infinall.WindowsAgent.csproj
+
+      - name: Restore WinUI app
+        run: dotnet restore .\src\Infinall.WindowsAgent.Desktop\Infinall.WindowsAgent.Desktop.csproj -r win-x64
+
+      - name: Build server
+        run: dotnet build .\src\Infinall.WindowsAgent\Infinall.WindowsAgent.csproj -c Release --no-restore
+
+      - name: Publish Windows EXE package
         shell: pwsh
-        run: .\scripts\publish-windows.ps1 -Runtime win-x64
-      - name: Upload Windows package
+        run: .\scripts\publish-windows.ps1 -Runtime win-x64 -SelfContained $true
+
+      - name: Upload Windows EXE ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: InfinallWindowsAgent-win-x64
+          name: InfinallWindowsAgent-win-x64-exe
           path: artifacts/InfinallWindowsAgent-win-x64.zip
           if-no-files-found: error

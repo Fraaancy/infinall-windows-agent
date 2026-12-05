@@ -1,11 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Http;
-using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
@@ -32,6 +32,9 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
 
+        Title = "Infinall Windows Agent";
+        SystemBackdrop = new MicaBackdrop();
+
         var windowHandle = WindowNative.GetWindowHandle(this);
         var windowId = Win32Interop.GetWindowIdFromWindow(windowHandle);
         _appWindow = AppWindow.GetFromWindowId(windowId);
@@ -45,7 +48,6 @@ public sealed partial class MainWindow : Window
     private void ConfigureWindow()
     {
         _appWindow.Resize(new SizeInt32(1500, 920));
-        _appWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "InfinallAgent.ico"));
 
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -54,15 +56,14 @@ public sealed partial class MainWindow : Window
         }
 
         var titleBar = _appWindow.TitleBar;
-        titleBar.ExtendsContentIntoTitleBar = false;
         titleBar.ButtonBackgroundColor = Colors.Transparent;
         titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
     }
 
-    private async void Window_Activated(object sender, WindowActivatedEventArgs args)
+    private void Window_Activated(object sender, WindowActivatedEventArgs args)
     {
         Activated -= Window_Activated;
-        await InitializeAsync();
+        _ = InitializeAsync();
     }
 
     private async Task InitializeAsync()
