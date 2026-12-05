@@ -1,20 +1,23 @@
-<Window x:Class="Infinall.WindowsAgent.Desktop.MainWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
-        Title="Infinall Windows Agent"
-        Width="1500" Height="920" MinWidth="1050" MinHeight="650"
-        Background="#0F1115" Foreground="#F2F4F8"
-        Loaded="Window_Loaded" Closing="Window_Closing">
-    <Grid>
+<Window
+    x:Class="Infinall.WindowsAgent.Desktop.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Infinall.WindowsAgent.Desktop"
+    Title="Infinall Windows Agent">
+
+    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="#151922" BorderBrush="#282E39" BorderThickness="0,0,0,1" Padding="8">
-            <Grid>
+        <Border Grid.Row="0"
+                Padding="12,10"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,0,0,1">
+            <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -23,33 +26,96 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Button Grid.Column="0" Content="←" Click="Back_Click" ToolTip="Indietro" />
-                <Button Grid.Column="1" Content="⟳" Click="Reload_Click" ToolTip="Ricarica" />
-                <TextBox Grid.Column="2" x:Name="AddressBox" VerticalContentAlignment="Center" KeyDown="AddressBox_KeyDown" />
-                <Button Grid.Column="3" Content="Apri nel browser" Click="OpenBrowser_Click" />
-                <Button Grid.Column="4" x:Name="TunnelButton" Content="Avvia tunnel" Click="TunnelButton_Click" />
-                <Button Grid.Column="5" Content="Copia token" Click="CopyToken_Click" />
+
+                <Button Grid.Column="0" Style="{StaticResource ToolbarButtonStyle}" Click="Back_Click" ToolTipService.ToolTip="Indietro">
+                    <FontIcon Glyph="&#xE72B;" />
+                </Button>
+                <Button Grid.Column="1" Style="{StaticResource ToolbarButtonStyle}" Click="Reload_Click" ToolTipService.ToolTip="Ricarica">
+                    <FontIcon Glyph="&#xE72C;" />
+                </Button>
+                <TextBox Grid.Column="2"
+                         x:Name="AddressBox"
+                         MinHeight="36"
+                         VerticalContentAlignment="Center"
+                         KeyDown="AddressBox_KeyDown"
+                         PlaceholderText="https://infinall.ai" />
+                <Button Grid.Column="3" Style="{StaticResource ToolbarButtonStyle}" Click="OpenBrowser_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <FontIcon Glyph="&#xE774;" FontSize="14" />
+                        <TextBlock Text="Browser" />
+                    </StackPanel>
+                </Button>
+                <Button Grid.Column="4" x:Name="TunnelButton" Style="{StaticResource AccentButtonStyle}" Click="TunnelButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <FontIcon Glyph="&#xE753;" FontSize="14" />
+                        <TextBlock x:Name="TunnelButtonText" Text="Avvia tunnel" />
+                    </StackPanel>
+                </Button>
+                <Button Grid.Column="5" Style="{StaticResource ToolbarButtonStyle}" Click="CopyToken_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <FontIcon Glyph="&#xE8C8;" FontSize="14" />
+                        <TextBlock Text="Copia token" />
+                    </StackPanel>
+                </Button>
             </Grid>
         </Border>
 
-        <Border Grid.Row="1" Background="#11151C" BorderBrush="#282E39" BorderThickness="0,0,0,1" Padding="12,7">
-            <DockPanel LastChildFill="True">
-                <TextBlock x:Name="AgentStatus" DockPanel.Dock="Left" Text="Agente: avvio..." Margin="0,0,18,0" />
-                <TextBlock x:Name="TunnelStatus" Text="Tunnel: spento" TextTrimming="CharacterEllipsis" />
-                <Button x:Name="CopyUrlButton" DockPanel.Dock="Right" Content="Copia URL MCP" Click="CopyUrl_Click" IsEnabled="False" Padding="9,4" />
-            </DockPanel>
-        </Border>
-
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="1" Padding="12,8" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="2.2*" MinWidth="650" />
-                <ColumnDefinition Width="5" />
-                <ColumnDefinition Width="1*" MinWidth="330" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <wv2:WebView2 x:Name="InfinallWeb" Grid.Column="0" NavigationCompleted="InfinallWeb_NavigationCompleted" />
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#303743" />
-            <wv2:WebView2 x:Name="PanelWeb" Grid.Column="2" />
+            <Border Grid.Column="0" Style="{StaticResource StatusPillStyle}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Ellipse x:Name="AgentDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}" />
+                    <TextBlock x:Name="AgentStatus" Text="Agente: avvio..." VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Style="{StaticResource StatusPillStyle}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE753;" FontSize="13" />
+                    <TextBlock x:Name="TunnelStatus" Text="Tunnel: spento" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+            <Button Grid.Column="2"
+                    x:Name="CopyUrlButton"
+                    Style="{StaticResource ToolbarButtonStyle}"
+                    Content="Copia URL MCP"
+                    Click="CopyUrl_Click"
+                    IsEnabled="False" />
+        </Grid>
+
+        <Grid Grid.Row="2" Padding="12,0,12,12" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2.2*" MinWidth="620" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1*" MinWidth="340" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <WebView2 x:Name="InfinallWeb" NavigationCompleted="InfinallWeb_NavigationCompleted" />
+            </Border>
+
+            <GridSplitter Grid.Column="1"
+                          ResizeDirection="Columns"
+                          ResizeBehavior="PreviousAndNext"
+                          Background="Transparent" />
+
+            <Border Grid.Column="2"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <WebView2 x:Name="PanelWeb" />
+            </Border>
         </Grid>
     </Grid>
 </Window>

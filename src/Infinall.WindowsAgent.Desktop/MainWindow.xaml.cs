@@ -1,22 +1,28 @@
-using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
-using System.Windows;
-using System.Windows.Input;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
+using Windows.System;
+using WinRT.Interop;
 
 namespace Infinall.WindowsAgent.Desktop;
 
-public partial class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     private static readonly Regex TunnelUrlPattern = new(@"https://[a-z0-9-]+\.trycloudflare\.com", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private readonly DesktopSettings _settings = DesktopSettings.LoadOrCreate();
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private readonly AppWindow _appWindow;
     private Process? _agentProcess;
     private Process? _tunnelProcess;
     private string? _mcpUrl;
@@ -25,10 +31,41 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+
+        var windowHandle = WindowNative.GetWindowHandle(this);
+        var windowId = Win32Interop.GetWindowIdFromWindow(windowHandle);
+        _appWindow = AppWindow.GetFromWindowId(windowId);
+        ConfigureWindow();
+
         AddressBox.Text = _settings.PortalUrl;
+        Activated += Window_Activated;
+        Closed += Window_Closed;
     }
 
-    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    private void ConfigureWindow()
+    {
+        _appWindow.Resize(new SizeInt32(1500, 920));
+        _appWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "InfinallAgent.ico"));
+
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 1050;
+            presenter.PreferredMinimumHeight = 650;
+        }
+
+        var titleBar = _appWindow.TitleBar;
+        titleBar.ExtendsContentIntoTitleBar = false;
+        titleBar.ButtonBackgroundColor = Colors.Transparent;
+        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+    }
+
+    private async void Window_Activated(object sender, WindowActivatedEventArgs args)
+    {
+        Activated -= Window_Activated;
+        await InitializeAsync();
+    }
+
+    private async Task InitializeAsync()
     {
         try
         {
@@ -37,31 +74,29 @@ public partial class MainWindow : Window
 
             ConfigureBrowser(InfinallWeb.CoreWebView2);
             ConfigureBrowser(PanelWeb.CoreWebView2);
-
             InfinallWeb.Source = new Uri(_settings.PortalUrl);
 
             var agentReady = await EnsureAgentAsync();
             if (agentReady)
             {
-                AgentStatus.Text = $"Agente: attivo • workspace {_settings.Workspace}";
+                SetAgentState($"Agente attivo • {_settings.Workspace}", true);
                 PanelWeb.Source = new Uri($"http://127.0.0.1:{_settings.PanelPort}/");
             }
             else
             {
-                AgentStatus.Text = "Agente: avvio non riuscito. Controlla che .NET 8 sia installato.";
+                SetAgentState("Avvio agente non riuscito", false);
+                await ShowMessageAsync("Agente non disponibile", "Il componente MCP non è stato trovato o non si è avviato. Scarica il pacchetto completo prodotto da GitHub Actions.");
             }
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            MessageBox.Show(
-                "WebView2 Runtime non e' installato. Su Windows 11 di norma e' gia' presente; aggiorna Microsoft Edge WebView2 Runtime e riapri l'app.",
-                "Componente WebView2 mancante",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            SetAgentState("WebView2 non disponibile", false);
+            await ShowMessageAsync("Componente WebView2 mancante", "Installa o aggiorna Microsoft Edge WebView2 Runtime, quindi riapri l'app.");
         }
         catch (Exception ex)
         {
-            AgentStatus.Text = "Errore: " + ex.Message;
+            SetAgentState("Errore di avvio", false);
+            await ShowMessageAsync("Errore", ex.Message);
         }
     }
 
@@ -77,11 +112,7 @@ public partial class MainWindow : Window
         if (await IsAgentHealthyAsync()) return true;
 
         var startInfo = CreateAgentStartInfo();
-        if (startInfo is null)
-        {
-            AgentStatus.Text = "Agente non trovato. Esegui scripts\\publish-windows.ps1 oppure avvia dal repository.";
-            return false;
-        }
+        if (startInfo is null) return false;
 
         startInfo.Environment["ASPNETCORE_URLS"] = $"http://127.0.0.1:{_settings.McpPort};http://127.0.0.1:{_settings.PanelPort}";
         startInfo.Environment["Agent__Workspace"] = _settings.Workspace;
@@ -93,7 +124,7 @@ public partial class MainWindow : Window
         _agentProcess = Process.Start(startInfo);
         if (_agentProcess is null) return false;
 
-        for (var attempt = 0; attempt < 40; attempt++)
+        for (var attempt = 0; attempt < 48; attempt++)
         {
             await Task.Delay(250);
             if (await IsAgentHealthyAsync()) return true;
@@ -154,17 +185,17 @@ public partial class MainWindow : Window
 
     private void Reload_Click(object sender, RoutedEventArgs e) => InfinallWeb.Reload();
 
-    private void AddressBox_KeyDown(object sender, KeyEventArgs e)
+    private void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key != Key.Enter) return;
-        Navigate(AddressBox.Text);
+        if (e.Key == VirtualKey.Enter) Navigate(AddressBox.Text);
     }
 
     private void Navigate(string raw)
     {
-        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
         {
-            MessageBox.Show("Inserisci un indirizzo http o https valido.", "Indirizzo non valido");
+            _ = ShowMessageAsync("Indirizzo non valido", "Inserisci un indirizzo http o https valido.");
             return;
         }
 
@@ -173,38 +204,38 @@ public partial class MainWindow : Window
         InfinallWeb.Source = uri;
     }
 
-    private void InfinallWeb_NavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+    private void InfinallWeb_NavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
         if (InfinallWeb.Source is not null) AddressBox.Text = InfinallWeb.Source.ToString();
     }
 
-    private void OpenBrowser_Click(object sender, RoutedEventArgs e)
+    private async void OpenBrowser_Click(object sender, RoutedEventArgs e)
     {
-        var address = InfinallWeb.Source?.ToString() ?? _settings.PortalUrl;
-        Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
+        var address = InfinallWeb.Source ?? new Uri(_settings.PortalUrl);
+        await Launcher.LaunchUriAsync(address);
     }
 
     private void CopyToken_Click(object sender, RoutedEventArgs e)
     {
-        Clipboard.SetText(_settings.AccessToken);
-        AgentStatus.Text = "Token copiato. Incollalo nel campo Access token del connettore MCP.";
+        CopyText(_settings.AccessToken);
+        AgentStatus.Text = "Token copiato negli appunti";
     }
 
     private void CopyUrl_Click(object sender, RoutedEventArgs e)
     {
         if (_mcpUrl is null) return;
-        Clipboard.SetText(_mcpUrl);
+        CopyText(_mcpUrl);
         TunnelStatus.Text = "URL MCP copiato: " + _mcpUrl;
     }
 
-    private void TunnelButton_Click(object sender, RoutedEventArgs e)
+    private async void TunnelButton_Click(object sender, RoutedEventArgs e)
     {
         if (_tunnelProcess is { HasExited: false })
         {
             StopProcess(_tunnelProcess);
             _tunnelProcess = null;
             _mcpUrl = null;
-            TunnelButton.Content = "Avvia tunnel";
+            TunnelButtonText.Text = "Avvia tunnel";
             TunnelStatus.Text = "Tunnel: spento";
             CopyUrlButton.IsEnabled = false;
             return;
@@ -227,10 +258,10 @@ public partial class MainWindow : Window
             _tunnelProcess = new Process { StartInfo = info, EnableRaisingEvents = true };
             _tunnelProcess.OutputDataReceived += TunnelOutput;
             _tunnelProcess.ErrorDataReceived += TunnelOutput;
-            _tunnelProcess.Exited += (_, _) => Dispatcher.Invoke(() =>
+            _tunnelProcess.Exited += (_, _) => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_closing) return;
-                TunnelButton.Content = "Avvia tunnel";
+                TunnelButtonText.Text = "Avvia tunnel";
                 TunnelStatus.Text = "Tunnel: terminato";
                 CopyUrlButton.IsEnabled = false;
             });
@@ -238,16 +269,12 @@ public partial class MainWindow : Window
             _tunnelProcess.Start();
             _tunnelProcess.BeginOutputReadLine();
             _tunnelProcess.BeginErrorReadLine();
-            TunnelButton.Content = "Ferma tunnel";
+            TunnelButtonText.Text = "Ferma tunnel";
             TunnelStatus.Text = "Tunnel: connessione in corso...";
         }
         catch (Win32Exception)
         {
-            MessageBox.Show(
-                "cloudflared non e' installato. Apri PowerShell e usa:\n\nwinget install --id Cloudflare.cloudflared -e\n\nPoi riapri l'app.",
-                "Tunnel non disponibile",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            await ShowMessageAsync("Tunnel non disponibile", "cloudflared non è installato. Apri PowerShell una sola volta ed esegui: winget install --id Cloudflare.cloudflared -e");
         }
     }
 
@@ -257,7 +284,7 @@ public partial class MainWindow : Window
         var match = TunnelUrlPattern.Match(e.Data);
         if (!match.Success) return;
 
-        Dispatcher.Invoke(() =>
+        DispatcherQueue.TryEnqueue(() =>
         {
             _mcpUrl = match.Value.TrimEnd('/') + "/mcp";
             TunnelStatus.Text = "Tunnel attivo: " + _mcpUrl;
@@ -265,7 +292,33 @@ public partial class MainWindow : Window
         });
     }
 
-    private void Window_Closing(object? sender, CancelEventArgs e)
+    private void SetAgentState(string message, bool healthy)
+    {
+        AgentStatus.Text = message;
+        AgentDot.Fill = new SolidColorBrush(healthy ? ColorHelper.FromArgb(255, 15, 123, 15) : ColorHelper.FromArgb(255, 196, 43, 28));
+    }
+
+    private static void CopyText(string text)
+    {
+        var package = new DataPackage();
+        package.SetText(text);
+        Clipboard.SetContent(package);
+        Clipboard.Flush();
+    }
+
+    private async Task ShowMessageAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK"
+        };
+        await dialog.ShowAsync();
+    }
+
+    private void Window_Closed(object sender, WindowEventArgs args)
     {
         _closing = true;
         StopProcess(_tunnelProcess);
@@ -282,7 +335,7 @@ public partial class MainWindow : Window
         }
         catch (Exception)
         {
-            // La chiusura dell'app non deve restare bloccata se un processo e' gia' terminato.
+            // La chiusura deve riuscire anche se il processo è già terminato.
         }
     }
 }
