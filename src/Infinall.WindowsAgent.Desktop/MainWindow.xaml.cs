@@ -86,7 +86,7 @@ public sealed partial class MainWindow : Window
                 await ShowMessageAsync("Agente non disponibile", "Il componente MCP non è stato trovato o non si è avviato. Scarica il pacchetto completo prodotto da GitHub Actions.");
             }
         }
-        catch (WebView2RuntimeNotFoundException)
+        catch (Exception ex) when (IsWebView2RuntimeUnavailable(ex))
         {
             SetAgentState("WebView2 non disponibile", false);
             await ShowMessageAsync("Componente WebView2 mancante", "Installa o aggiorna Microsoft Edge WebView2 Runtime, quindi riapri l'app.");
@@ -96,6 +96,28 @@ public sealed partial class MainWindow : Window
             SetAgentState("Errore di avvio", false);
             await ShowMessageAsync("Errore", ex.Message);
         }
+    }
+
+    private static bool IsWebView2RuntimeUnavailable(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            const int ClassNotRegistered = unchecked((int)0x80040154);
+            if (current.HResult == ClassNotRegistered)
+            {
+                return true;
+            }
+
+            if (current.Message.Contains("WebView2", StringComparison.OrdinalIgnoreCase) &&
+                (current.Message.Contains("runtime", StringComparison.OrdinalIgnoreCase) ||
+                 current.Message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
+                 current.Message.Contains("non trovato", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void ConfigureBrowser(CoreWebView2 webView)
