@@ -27,16 +27,11 @@
                 <Grid Padding="7,8,7,10">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Button Grid.Row="0" Style="{StaticResource SidebarButtonStyle}" ToolTipService.ToolTip="Infinall">
-                        <Image Width="22" Height="22" Source="ms-appx:///Assets/infinall-mark.png" Stretch="Uniform" />
-                    </Button>
-
-                    <StackPanel Grid.Row="1" Margin="0,10,0,0" Spacing="6">
+                    <StackPanel Grid.Row="0" Spacing="6">
                         <Button x:Name="HomeNavButton" Style="{StaticResource ActiveSidebarButtonStyle}" Click="Home_Click" ToolTipService.ToolTip="Infinall AI">
                             <Grid Width="40" Height="40">
                                 <Border Width="3" Height="23" Background="{StaticResource AgentAccentBrush}" CornerRadius="2" HorizontalAlignment="Left" />
@@ -51,11 +46,14 @@
                         </Button>
                     </StackPanel>
 
-                    <StackPanel Grid.Row="3" Spacing="6">
-                        <Button Style="{StaticResource SidebarButtonStyle}" Click="CopyToken_Click" ToolTipService.ToolTip="Copia token MCP">
-                            <FontIcon Glyph="&#xE8C8;" FontSize="17" />
+                    <StackPanel Grid.Row="2" Spacing="6">
+                        <Button Style="{StaticResource SidebarButtonStyle}" Click="McpConnection_Click" ToolTipService.ToolTip="Connessione MCP">
+                            <Grid Width="40" Height="40">
+                                <FontIcon Glyph="&#xE753;" FontSize="17" />
+                                <Ellipse x:Name="McpStatusDot" Width="7" Height="7" Fill="#E85D4D" Stroke="#202023" StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,6,6" />
+                            </Grid>
                         </Button>
-                        <Button Style="{StaticResource SidebarButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="Apri impostazioni locali">
+                        <Button Style="{StaticResource SidebarButtonStyle}" Click="Settings_Click" ToolTipService.ToolTip="Impostazioni locali">
                             <FontIcon Glyph="&#xE713;" FontSize="17" />
                         </Button>
                     </StackPanel>
@@ -65,7 +63,6 @@
             <Border Grid.Column="1" Background="{StaticResource ShellLayerBrush}" CornerRadius="11,0,0,0" BorderBrush="#303034" BorderThickness="1,1,0,0">
                 <Grid Padding="14,12,14,14">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
@@ -82,70 +79,7 @@
                         <TextBlock Grid.Column="1" Text="app.infinall.ai" FontSize="12" Foreground="{StaticResource ShellMutedTextBrush}" VerticalAlignment="Center" />
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnSpacing="10" Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.1*" />
-                            <ColumnDefinition Width="1.35*" />
-                            <ColumnDefinition Width="1*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Border Grid.Column="0" Style="{StaticResource ShellCardStyle}">
-                            <Grid ColumnSpacing="11">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Border Width="34" Height="34" CornerRadius="7" Background="#3D3D42">
-                                    <FontIcon Glyph="&#xE950;" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                    <TextBlock Text="Agente locale" FontSize="12" Foreground="{StaticResource ShellMutedTextBrush}" />
-                                    <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <Ellipse x:Name="AgentDot" Width="7" Height="7" Fill="#FCE100" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="AgentStatus" Text="Avvio..." FontSize="13" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-
-                        <Border Grid.Column="1" Style="{StaticResource ShellCardStyle}">
-                            <Grid ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <Border Width="34" Height="34" CornerRadius="7" Background="#3D3D42">
-                                    <FontIcon Glyph="&#xE753;" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                    <TextBlock Text="Connessione MCP" FontSize="12" Foreground="{StaticResource ShellMutedTextBrush}" />
-                                    <TextBlock x:Name="TunnelStatus" Text="Avvio automatico..." FontSize="13" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                                <Button Grid.Column="2" x:Name="CopyUrlButton" Style="{StaticResource ToolbarButtonStyle}" Click="CopyUrl_Click" IsEnabled="False" ToolTipService.ToolTip="Copia URL MCP">
-                                    <FontIcon Glyph="&#xE8C8;" FontSize="14" />
-                                </Button>
-                            </Grid>
-                        </Border>
-
-                        <Border Grid.Column="2" Style="{StaticResource ShellCardStyle}">
-                            <Grid ColumnSpacing="11">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Border Width="34" Height="34" CornerRadius="7" Background="#3D3D42">
-                                    <FontIcon Glyph="&#xE8B7;" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                    <TextBlock Text="Workspace" FontSize="12" Foreground="{StaticResource ShellMutedTextBrush}" />
-                                    <TextBlock Text="C:\InfinallWorkspace" FontSize="13" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-                    </Grid>
-
-                    <Border Grid.Row="2" CornerRadius="9" BorderThickness="1" BorderBrush="{StaticResource ShellStrokeBrush}" Background="#242427">
+                    <Border Grid.Row="1" CornerRadius="9" BorderThickness="1" BorderBrush="{StaticResource ShellStrokeBrush}" Background="#242427">
                         <WebView2 x:Name="InfinallWeb" NavigationStarting="InfinallWeb_NavigationStarting" />
                     </Border>
                 </Grid>

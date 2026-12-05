@@ -10,9 +10,6 @@ Add-Type -AssemblyName System.Drawing
 $png = Join-Path $assets "infinall-mark.png"
 $ico = Join-Path $assets "infinall-mark.ico"
 
-# Se Assets\infinall-mark.png esiste gia' nel repository (il logo ufficiale allegato dall'utente)
-# viene usato cosi' com'e'. Altrimenti si prova a scaricarlo dal dominio dell'app e, in ultima
-# istanza, si genera un marchio con lo stesso gradiente viola-arancio.
 $logoCandidates = @(
     "https://app.infinall.ai/icon.png",
     "https://app.infinall.ai/apple-touch-icon.png",
@@ -27,6 +24,8 @@ function Save-Normalized([System.Drawing.Image]$source, [string]$target) {
     try {
         $graphics.Clear([System.Drawing.Color]::Transparent)
         $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
         $graphics.DrawImage($source, 0, 0, 256, 256)
         $bitmap.Save($target, [System.Drawing.Imaging.ImageFormat]::Png)
     } finally {
@@ -88,28 +87,74 @@ if (-not (Test-Path $png)) {
     if (-not $downloaded) { New-FallbackLogo $png }
 }
 
-if (-not (Test-Path $ico)) {
-    Write-Host "Creo l'icona Windows..." -ForegroundColor Cyan
-    $source = [System.Drawing.Image]::FromFile($png)
-    try {
-        $bitmap = New-Object System.Drawing.Bitmap 256, 256
-        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        try {
-            $graphics.Clear([System.Drawing.Color]::Transparent)
-            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-            $graphics.DrawImage($source, 0, 0, 256, 256)
-            $icon = [System.Drawing.Icon]::FromHandle($bitmap.GetHicon())
-            try {
-                $stream = [System.IO.File]::Create($ico)
-                try { $icon.Save($stream) } finally { $stream.Dispose() }
-            } finally { $icon.Dispose() }
-        } finally {
-            $graphics.Dispose()
-            $bitmap.Dispose()
+# Genera un vero ICO Windows multi-risoluzione. Icon.FromHandle produceva un solo frame
+# e Windows lo ridimensionava male nella barra delle applicazioni.
+$icoBuilder = @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+
+public static class InfinallIconBuilder
+{
+    public static void Build(string sourcePath, string targetPath)
+    {
+        int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 128, 256 };
+        var frames = new List<byte[]>();
+
+        using (var source = Image.FromFile(sourcePath))
+        {
+            foreach (int size in sizes)
+            {
+                using (var bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                using (var graphics = Graphics.FromImage(bitmap))
+                using (var stream = new MemoryStream())
+                {
+                    graphics.Clear(Color.Transparent);
+                    graphics.CompositingMode = CompositingMode.SourceCopy;
+                    graphics.CompositingQuality = CompositingQuality.HighQuality;
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.SmoothingMode = SmoothingMode.HighQuality;
+                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    graphics.DrawImage(source, new Rectangle(0, 0, size, size));
+                    bitmap.Save(stream, ImageFormat.Png);
+                    frames.Add(stream.ToArray());
+                }
+            }
         }
-    } finally {
-        $source.Dispose()
+
+        using (var file = File.Create(targetPath))
+        using (var writer = new BinaryWriter(file))
+        {
+            writer.Write((ushort)0);
+            writer.Write((ushort)1);
+            writer.Write((ushort)sizes.Length);
+
+            int offset = 6 + (16 * sizes.Length);
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                writer.Write((byte)(sizes[i] == 256 ? 0 : sizes[i]));
+                writer.Write((byte)(sizes[i] == 256 ? 0 : sizes[i]));
+                writer.Write((byte)0);
+                writer.Write((byte)0);
+                writer.Write((ushort)1);
+                writer.Write((ushort)32);
+                writer.Write((uint)frames[i].Length);
+                writer.Write((uint)offset);
+                offset += frames[i].Length;
+            }
+
+            foreach (byte[] frame in frames)
+                writer.Write(frame);
+        }
     }
 }
+'@
+
+Add-Type -TypeDefinition $icoBuilder -ReferencedAssemblies System.Drawing
+Write-Host "Creo l'icona Windows multi-risoluzione..." -ForegroundColor Cyan
+[InfinallIconBuilder]::Build($png, $ico)
 
 Write-Host "Asset pronti: $assets" -ForegroundColor Green

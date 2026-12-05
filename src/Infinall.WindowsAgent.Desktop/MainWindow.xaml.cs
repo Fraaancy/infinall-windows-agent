@@ -27,6 +27,9 @@ public sealed partial class MainWindow : Window
     private Process? _agentProcess;
     private Process? _tunnelProcess;
     private string? _mcpUrl;
+    private string _agentStatus = "Avvio...";
+    private string _tunnelStatus = "Avvio automatico...";
+    private bool _mcpConnected;
     private bool _closing;
 
     public MainWindow()
@@ -98,30 +101,22 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ── ngrok ──────────────────────────────────────────────────────────────
-
     private async Task EnsureNgrokAndStartTunnelAsync()
     {
-        // 1. ngrok installato?
-        var ngrokOk = IsCommandAvailable("ngrok");
-        if (!ngrokOk)
+        if (!IsCommandAvailable("ngrok"))
         {
-            TunnelStatus.Text = "ngrok assente";
+            SetTunnelState("ngrok assente", false);
             var installed = await PromptNgrokInstallAsync();
             if (!installed) return;
         }
 
-        // 2. Credenziali configurate?
         if (!_settings.NgrokConfigured)
         {
             var configured = await ShowNgrokSetupDialogAsync();
             if (!configured) return;
         }
 
-        // 3. Autentica ngrok (idempotente: lo ignora se già autenticato)
         await AuthenticateNgrokAsync();
-
-        // 4. Avvia il tunnel con il dominio fisso
         await StartNgrokTunnelAsync();
     }
 
@@ -141,7 +136,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            TunnelStatus.Text = "Installazione ngrok...";
+            SetTunnelState("Installazione ngrok...", false);
             var install = Process.Start(new ProcessStartInfo
             {
                 FileName = "winget",
@@ -152,8 +147,7 @@ public sealed partial class MainWindow : Window
 
             if (!IsCommandAvailable("ngrok"))
             {
-                await ShowMessageAsync("Installazione non riuscita",
-                    "Installa ngrok manualmente da https://ngrok.com/download poi riavvia l'app.");
+                await ShowMessageAsync("Installazione non riuscita", "Installa ngrok manualmente da https://ngrok.com/download poi riavvia l'app.");
                 return false;
             }
             return true;
@@ -199,14 +193,13 @@ public sealed partial class MainWindow : Window
             using var proc = Process.Start(info);
             if (proc is not null) await proc.WaitForExitAsync();
         }
-        catch { /* se già autenticato o ngrok non in PATH, StartNgrok fallirà con messaggio chiaro */ }
+        catch { }
     }
 
     private async Task StartNgrokTunnelAsync()
     {
         if (_tunnelProcess is { HasExited: false }) return;
 
-        // Il dominio fisso produce sempre lo stesso URL
         var domain = _settings.NgrokDomain.TrimEnd('/');
         _mcpUrl = $"https://{domain}/mcp";
 
@@ -229,34 +222,24 @@ public sealed partial class MainWindow : Window
             _tunnelProcess.Exited += (_, _) => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_closing) return;
-                TunnelStatus.Text = "Tunnel ngrok terminato · riavvia l'app";
-                CopyUrlButton.IsEnabled = false;
+                SetTunnelState("Tunnel ngrok terminato · riavvia l'app", false);
             });
 
             _tunnelProcess.Start();
             _tunnelProcess.BeginOutputReadLine();
             _tunnelProcess.BeginErrorReadLine();
 
-            // Aspetta che il tunnel sia raggiungibile (max ~10 s)
-            TunnelStatus.Text = "Connessione ngrok...";
+            SetTunnelState("Connessione ngrok...", false);
             var reached = await WaitForTunnelAsync(domain);
 
-            if (reached)
-            {
-                TunnelStatus.Text = $"Attivo · {domain}";
-                CopyUrlButton.IsEnabled = true;
-            }
-            else
-            {
-                TunnelStatus.Text = "Tunnel avviato (verifica nella dashboard ngrok)";
-                CopyUrlButton.IsEnabled = true;
-            }
+            SetTunnelState(reached
+                ? $"Attivo · {domain}"
+                : "Tunnel avviato · verifica nella dashboard ngrok", true);
         }
         catch (Win32Exception)
         {
-            TunnelStatus.Text = "ngrok non trovato in PATH";
-            await ShowMessageAsync("ngrok non in PATH",
-                "Chiudi e riapri l'app dopo aver installato ngrok, oppure scaricalo da https://ngrok.com/download e posizionalo in una cartella nel PATH.");
+            SetTunnelState("ngrok non trovato in PATH", false);
+            await ShowMessageAsync("ngrok non in PATH", "Chiudi e riapri l'app dopo aver installato ngrok, oppure scaricalo da https://ngrok.com/download e posizionalo in una cartella nel PATH.");
         }
     }
 
@@ -268,16 +251,13 @@ public sealed partial class MainWindow : Window
             await Task.Delay(500);
             try
             {
-                // Verifica che il tunnel risponda (anche 404 va bene: il server c'è)
                 using var _ = await client.GetAsync($"https://{domain}/health");
                 return true;
             }
-            catch { /* ancora in attesa */ }
+            catch { }
         }
         return false;
     }
-
-    // ── utils ──────────────────────────────────────────────────────────────
 
     private static bool IsCommandAvailable(string command)
     {
@@ -361,9 +341,7 @@ public sealed partial class MainWindow : Window
             };
         }
 
-        var developmentProject = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..",
-            "Infinall.WindowsAgent", "Infinall.WindowsAgent.csproj"));
+        var developmentProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Infinall.WindowsAgent", "Infinall.WindowsAgent.csproj"));
         if (!File.Exists(developmentProject)) return null;
 
         var info = new ProcessStartInfo
@@ -391,8 +369,6 @@ public sealed partial class MainWindow : Window
         catch (TaskCanceledException) { return false; }
     }
 
-    // ── UI handlers ────────────────────────────────────────────────────────
-
     private void Home_Click(object sender, RoutedEventArgs e) => InfinallWeb.Source = PortalUri;
 
     private async void Workspace_Click(object sender, RoutedEventArgs e)
@@ -403,6 +379,54 @@ public sealed partial class MainWindow : Window
             await Windows.System.Launcher.LaunchFolderAsync(folder);
         }
         catch (Exception ex) { await ShowMessageAsync("Workspace non disponibile", ex.Message); }
+    }
+
+    private async void McpConnection_Click(object sender, RoutedEventArgs e)
+    {
+        var content = new StackPanel { Spacing = 10, Width = 520 };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"Stato: {_tunnelStatus}\nAgente locale: {_agentStatus}",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 183, 183, 189))
+        });
+        content.Children.Add(new TextBox
+        {
+            Header = "URL MCP",
+            Text = _mcpUrl ?? "Non ancora disponibile",
+            IsReadOnly = true
+        });
+        content.Children.Add(new TextBox
+        {
+            Header = "Chiave di accesso",
+            Text = _settings.AccessToken,
+            IsReadOnly = true
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = "Non condividere la chiave: permette a Infinall di usare gli strumenti autorizzati sul PC.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 183, 183, 189))
+        });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = "Connessione MCP",
+            Content = content,
+            PrimaryButtonText = "Copia URL",
+            SecondaryButtonText = "Copia chiave",
+            CloseButtonText = "Chiudi",
+            IsPrimaryButtonEnabled = _mcpUrl is not null,
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary && _mcpUrl is not null)
+            CopyText(_mcpUrl);
+        else if (result == ContentDialogResult.Secondary)
+            CopyText(_settings.AccessToken);
     }
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
@@ -431,23 +455,13 @@ public sealed partial class MainWindow : Window
                 uri.Host.EndsWith(".app.infinall.ai", StringComparison.OrdinalIgnoreCase));
     }
 
-    private void CopyToken_Click(object sender, RoutedEventArgs e)
-    {
-        CopyText(_settings.AccessToken);
-        AgentStatus.Text = "Token copiato";
-    }
+    private void SetAgentState(string message, bool healthy) => _agentStatus = message;
 
-    private void CopyUrl_Click(object sender, RoutedEventArgs e)
+    private void SetTunnelState(string message, bool connected)
     {
-        if (_mcpUrl is null) return;
-        CopyText(_mcpUrl);
-        TunnelStatus.Text = "URL MCP copiato";
-    }
-
-    private void SetAgentState(string message, bool healthy)
-    {
-        AgentStatus.Text = message;
-        AgentDot.Fill = new SolidColorBrush(healthy
+        _tunnelStatus = message;
+        _mcpConnected = connected;
+        McpStatusDot.Fill = new SolidColorBrush(connected
             ? ColorHelper.FromArgb(255, 76, 195, 138)
             : ColorHelper.FromArgb(255, 232, 93, 77));
     }
@@ -484,6 +498,6 @@ public sealed partial class MainWindow : Window
     {
         if (process is null) return;
         try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-        catch { /* già terminato */ }
+        catch { }
     }
 }
