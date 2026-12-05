@@ -3,72 +3,167 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Infinall Windows Agent</title>
+<title>Infinall Agent – Attività</title>
 <style>
   :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; background: #0f1115; color: #e8eaed; }
-  header { padding: 20px 28px; border-bottom: 1px solid #22262e; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-  h1 { font-size: 18px; margin: 0; font-weight: 600; }
-  .tag { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1b2029; border: 1px solid #2a303b; }
-  .tag.ok { color: #7ee2a8; border-color: #27503a; }
-  .tag.warn { color: #ffcf6b; border-color: #574820; }
-  .tag.bad { color: #ff8e8e; border-color: #5b2a2a; }
-  main { padding: 24px 28px; display: grid; gap: 24px; max-width: 1100px; }
-  section { background: #141821; border: 1px solid #222733; border-radius: 14px; padding: 18px 20px; }
-  h2 { font-size: 14px; margin: 0 0 14px; text-transform: uppercase; letter-spacing: .08em; color: #93a0b4; }
-  .card { border: 1px solid #262c38; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; background: #171c26; }
-  .card h3 { margin: 0 0 6px; font-size: 15px; }
-  .card p { margin: 0 0 10px; color: #9aa6b8; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
-  button { font: inherit; border: none; border-radius: 9px; padding: 9px 16px; cursor: pointer; margin-right: 8px; }
-  .approve { background: #2f7d4f; color: #fff; }
-  .reject { background: #8c3434; color: #fff; }
-  .neutral { background: #28303d; color: #e8eaed; }
-  .danger { background: #b23b3b; color: #fff; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #222733; }
-  th { color: #8e9bb0; font-weight: 500; }
-  .status-approved { color: #7ee2a8; }
-  .status-denied { color: #ff8e8e; }
-  .status-pending { color: #ffcf6b; }
-  .status-auto, .status-ok { color: #8fb4ff; }
-  .empty { color: #6d7889; font-size: 13px; }
-  code { background: #10141c; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    background: #333336;
+    color: #e1e1e5;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ── header ─────────────────────────────────────────── */
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid #3B3B3F;
+    flex-shrink: 0;
+  }
+  header h1 { font-size: 13px; font-weight: 600; margin: 0; flex: 1; white-space: nowrap; }
+  .pill {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid #3B3B3F;
+    background: #29292C;
+    white-space: nowrap;
+  }
+  .pill.ok     { color: #4CC38A; border-color: #2D5040; }
+  .pill.warn   { color: #FCE100; border-color: #4D440A; }
+  .pill.bad    { color: #E85D4D; border-color: #5A2525; }
+
+  /* ── scrollable content ──────────────────────────────── */
+  main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    scrollbar-width: thin;
+    scrollbar-color: #4B4B50 transparent;
+  }
+
+  /* ── section ─────────────────────────────────────────── */
+  section { display: flex; flex-direction: column; gap: 7px; }
+  .section-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .07em;
+    color: #B7B7BD;
+    padding: 2px 2px 4px;
+    border-bottom: 1px solid #3B3B3F;
+  }
+
+  /* ── card (approval / process) ───────────────────────── */
+  .card {
+    background: #29292C;
+    border: 1px solid #3B3B3F;
+    border-radius: 9px;
+    padding: 11px 13px;
+  }
+  .card-title  { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+  .card-detail { color: #B7B7BD; font-size: 12px; white-space: pre-wrap; word-break: break-word; margin-bottom: 9px; }
+  .row { display: flex; gap: 7px; }
+
+  /* ── buttons ─────────────────────────────────────────── */
+  button {
+    font: inherit;
+    font-size: 12px;
+    border: none;
+    border-radius: 7px;
+    padding: 6px 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: opacity .15s;
+  }
+  button:hover { opacity: .88; }
+  .btn-approve  { background: #2D5040; color: #4CC38A; }
+  .btn-reject   { background: #5A2525; color: #E85D4D; }
+  .btn-neutral  { background: #3A3A3E; color: #e1e1e5; }
+  .btn-danger   { background: #8B2020; color: #fff; }
+
+  /* ── action bar ──────────────────────────────────────── */
+  .action-bar {
+    display: flex;
+    gap: 8px;
+    padding: 10px 12px;
+    border-top: 1px solid #3B3B3F;
+    flex-shrink: 0;
+  }
+
+  /* ── audit table ─────────────────────────────────────── */
+  .audit-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .audit-table th, .audit-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #3B3B3F; }
+  .audit-table th { color: #B7B7BD; font-weight: 500; }
+  .s-approved, .s-auto, .s-ok { color: #4CC38A; }
+  .s-denied    { color: #E85D4D; }
+  .s-pending   { color: #FCE100; }
+  code {
+    background: #202023;
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-family: "Cascadia Code", "Consolas", monospace;
+  }
+
+  /* ── empty state ─────────────────────────────────────── */
+  .empty { color: #6B6B72; font-size: 12px; padding: 6px 2px; }
 </style>
 </head>
 <body>
+
 <header>
-  <h1>Infinall Windows Agent</h1>
-  <span class="tag" id="workspace">workspace</span>
-  <span class="tag" id="tokenState">token</span>
-  <span class="tag" id="lockState">stato</span>
-  <button class="danger" id="lockButton">Blocca tutto</button>
-  <button class="neutral" id="stopAll">Termina processi</button>
+  <h1>Attività agente</h1>
+  <span class="pill" id="lockState">caricamento...</span>
+  <span class="pill" id="tokenState"></span>
 </header>
 
 <main>
   <section>
-    <h2>Approvazioni in attesa</h2>
+    <div class="section-label">Approvazioni in attesa</div>
     <div id="pending"><p class="empty">Nessuna richiesta in attesa.</p></div>
   </section>
 
   <section>
-    <h2>Processi avviati dall'agente</h2>
+    <div class="section-label">Processi attivi</div>
     <div id="processes"><p class="empty">Nessun processo attivo.</p></div>
   </section>
 
   <section>
-    <h2>Registro operazioni</h2>
-    <table>
+    <div class="section-label">Registro operazioni</div>
+    <table class="audit-table">
       <thead><tr><th>Ora</th><th>Tool</th><th>Operazione</th><th>Esito</th></tr></thead>
       <tbody id="audit"></tbody>
     </table>
   </section>
 </main>
 
+<div class="action-bar">
+  <button class="btn-danger" id="lockButton">Blocca tutto</button>
+  <button class="btn-neutral" id="stopAll">Termina processi</button>
+</div>
+
 <script>
 const el = (id) => document.getElementById(id);
 let lockdown = false;
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
 
 async function post(url, body) {
   await fetch(url, {
@@ -80,66 +175,65 @@ async function post(url, body) {
 }
 
 function renderPending(items) {
-  const host = el('pending');
-  if (!items.length) { host.innerHTML = '<p class="empty">Nessuna richiesta in attesa.</p>'; return; }
-  host.innerHTML = items.map(item => `
+  const h = el('pending');
+  if (!items.length) { h.innerHTML = '<p class="empty">Nessuna richiesta in attesa.</p>'; return; }
+  h.innerHTML = items.map(it => `
     <div class="card">
-      <h3>${escapeHtml(item.summary)}</h3>
-      <p>Tool: <code>${escapeHtml(item.tool)}</code>\n${escapeHtml(item.details || '')}</p>
-      <button class="approve" data-approve="${item.id}">Approva</button>
-      <button class="reject" data-reject="${item.id}">Rifiuta</button>
+      <div class="card-title">${esc(it.summary)}</div>
+      <div class="card-detail"><code>${esc(it.tool)}</code>  ${esc(it.details || '')}</div>
+      <div class="row">
+        <button class="btn-approve" data-approve="${esc(it.id)}">✓ Approva</button>
+        <button class="btn-reject"  data-reject="${esc(it.id)}">✕ Rifiuta</button>
+      </div>
     </div>`).join('');
 }
 
 function renderProcesses(items) {
-  const host = el('processes');
-  if (!items.length) { host.innerHTML = '<p class="empty">Nessun processo attivo.</p>'; return; }
-  host.innerHTML = items.map(p => `
+  const h = el('processes');
+  if (!items.length) { h.innerHTML = '<p class="empty">Nessun processo attivo.</p>'; return; }
+  h.innerHTML = items.map(p => `
     <div class="card">
-      <h3>${escapeHtml(p.name)} <span class="empty">PID ${p.processId}</span></h3>
-      <p>Avviato alle ${escapeHtml(p.startedAt || '-')}</p>
-      <button class="reject" data-stop="${p.processId}">Termina</button>
+      <div class="card-title">${esc(p.name)} <span style="color:#6B6B72;font-size:11px">PID ${p.processId}</span></div>
+      <div class="card-detail">Avviato alle ${esc(p.startedAt || '–')}</div>
+      <button class="btn-reject" data-stop="${p.processId}">Termina</button>
     </div>`).join('');
 }
 
 function renderAudit(items) {
-  el('audit').innerHTML = items.map(entry => `
+  el('audit').innerHTML = items.map(e => `
     <tr>
-      <td>${new Date(entry.time).toLocaleTimeString('it-IT')}</td>
-      <td><code>${escapeHtml(entry.tool)}</code></td>
-      <td>${escapeHtml(entry.summary)}</td>
-      <td class="status-${escapeHtml(entry.status)}">${escapeHtml(entry.status)}</td>
+      <td>${new Date(e.time).toLocaleTimeString('it-IT')}</td>
+      <td><code>${esc(e.tool)}</code></td>
+      <td>${esc(e.summary)}</td>
+      <td class="s-${esc(e.status)}">${esc(e.status)}</td>
     </tr>`).join('');
-}
-
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
 async function refresh() {
   try {
-    const state = await (await fetch('/panel/state')).json();
-    lockdown = state.lockdown;
-    el('workspace').textContent = state.workspace;
-    el('tokenState').textContent = state.tokenConfigured ? 'token configurato' : 'token mancante';
-    el('tokenState').className = 'tag ' + (state.tokenConfigured ? 'ok' : 'bad');
-    el('lockState').textContent = state.lockdown ? 'bloccato' : (state.requireApproval ? 'approvazione attiva' : 'approvazione disattivata');
-    el('lockState').className = 'tag ' + (state.lockdown ? 'bad' : state.requireApproval ? 'ok' : 'warn');
-    el('lockButton').textContent = state.lockdown ? 'Sblocca agente' : 'Blocca tutto';
-    renderPending(state.pending || []);
-    renderProcesses(state.processes || []);
-    renderAudit(state.audit || []);
-  } catch (error) {
+    const s = await (await fetch('/panel/state')).json();
+    lockdown = s.lockdown;
+
+    el('lockState').textContent = s.lockdown ? '🔒 bloccato' : (s.requireApproval ? 'approvazione attiva' : 'approvazione off');
+    el('lockState').className = 'pill ' + (s.lockdown ? 'bad' : s.requireApproval ? 'ok' : 'warn');
+    el('tokenState').textContent = s.tokenConfigured ? 'token ok' : 'token mancante';
+    el('tokenState').className = 'pill ' + (s.tokenConfigured ? 'ok' : 'bad');
+    el('lockButton').textContent = s.lockdown ? 'Sblocca agente' : 'Blocca tutto';
+
+    renderPending(s.pending || []);
+    renderProcesses(s.processes || []);
+    renderAudit(s.audit || []);
+  } catch {
     el('lockState').textContent = 'agente non raggiungibile';
-    el('lockState').className = 'tag bad';
+    el('lockState').className = 'pill bad';
   }
 }
 
-document.addEventListener('click', (event) => {
-  const target = event.target;
-  if (target.dataset.approve) post(`/panel/approvals/${target.dataset.approve}/approve`);
-  if (target.dataset.reject) post(`/panel/approvals/${target.dataset.reject}/reject`);
-  if (target.dataset.stop) post(`/panel/processes/${target.dataset.stop}/stop`);
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.approve) post(`/panel/approvals/${t.dataset.approve}/approve`);
+  if (t.dataset.reject)  post(`/panel/approvals/${t.dataset.reject}/reject`);
+  if (t.dataset.stop)    post(`/panel/processes/${t.dataset.stop}/stop`);
 });
 
 el('lockButton').addEventListener('click', () => post('/panel/lockdown', { enabled: !lockdown }));
