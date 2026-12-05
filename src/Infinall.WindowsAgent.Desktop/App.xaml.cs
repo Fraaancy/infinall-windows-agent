@@ -14,8 +14,9 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // Il percorso viene aggiornato a ogni avvio, utile anche quando l'utente sostituisce la build.
-        StartupRegistration.Enable();
+        // L'app NON si avvia con Windows. Rimuove l'eventuale voce lasciata dalle build precedenti.
+        // URL MCP e chiave restano fissi comunque: sono salvati su disco.
+        StartupRegistration.Disable();
 
         _window = new MainWindow();
         _window.Activate();
