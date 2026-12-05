@@ -12,7 +12,7 @@
             <SolidColorBrush x:Key="AgentDangerBrush" Color="#C42B1C" />
             <SolidColorBrush x:Key="AgentSuccessBrush" Color="#0F7B0F" />
 
-            <Style x:Key="ToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Style x:Key="ToolbarButtonStyle" TargetType="Button">
                 <Setter Property="MinHeight" Value="36" />
                 <Setter Property="Padding" Value="12,6" />
                 <Setter Property="CornerRadius" Value="8" />

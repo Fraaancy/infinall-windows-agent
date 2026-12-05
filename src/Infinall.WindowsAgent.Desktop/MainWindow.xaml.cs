@@ -1,7 +1,10 @@
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Net.Http;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -48,12 +51,6 @@ public sealed partial class MainWindow : Window
     private void ConfigureWindow()
     {
         _appWindow.Resize(new SizeInt32(1500, 920));
-
-        if (_appWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = 1050;
-            presenter.PreferredMinimumHeight = 650;
-        }
 
         var titleBar = _appWindow.TitleBar;
         titleBar.ButtonBackgroundColor = Colors.Transparent;
