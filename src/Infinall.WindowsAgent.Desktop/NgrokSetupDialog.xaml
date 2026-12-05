@@ -1,0 +1,65 @@
+<ContentDialog
+    x:Class="Infinall.WindowsAgent.Desktop.NgrokSetupDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Configura ngrok (una tantum)"
+    PrimaryButtonText="Salva e connetti"
+    CloseButtonText="Non ora"
+    DefaultButton="Primary"
+    MinWidth="520">
+
+    <StackPanel Spacing="16" Padding="4,8,4,4">
+
+        <TextBlock TextWrapping="Wrap" FontSize="13">
+            ngrok assegna al tuo PC un indirizzo HTTPS <Bold>fisso per sempre</Bold>, gratuito.
+            Serve solo la prima volta: dopo, l'app si connette da sola a ogni avvio.
+        </TextBlock>
+
+        <!-- Step 1 -->
+        <Border Background="#1E1E21" CornerRadius="8" Padding="14,12">
+            <StackPanel Spacing="6">
+                <TextBlock FontWeight="SemiBold" FontSize="13">1 · Crea un account gratuito</TextBlock>
+                <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#999">
+                    Vai su ngrok.com, clicca Sign up e accedi con Google o GitHub.
+                </TextBlock>
+                <HyperlinkButton NavigateUri="https://dashboard.ngrok.com/signup" FontSize="12">Apri ngrok.com →</HyperlinkButton>
+            </StackPanel>
+        </Border>
+
+        <!-- Step 2 -->
+        <Border Background="#1E1E21" CornerRadius="8" Padding="14,12">
+            <StackPanel Spacing="6">
+                <TextBlock FontWeight="SemiBold" FontSize="13">2 · Copia il tuo Authtoken</TextBlock>
+                <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#999">
+                    Dashboard → Your Authtoken. Incollalo qui sotto.
+                </TextBlock>
+                <HyperlinkButton NavigateUri="https://dashboard.ngrok.com/get-started/your-authtoken" FontSize="12">Vai all'Authtoken →</HyperlinkButton>
+                <TextBox x:Name="AuthTokenBox"
+                         PlaceholderText="Incolla qui il tuo ngrok Authtoken"
+                         FontFamily="Consolas"
+                         FontSize="12"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <!-- Step 3 -->
+        <Border Background="#1E1E21" CornerRadius="8" Padding="14,12">
+            <StackPanel Spacing="6">
+                <TextBlock FontWeight="SemiBold" FontSize="13">3 · Copia il tuo dominio statico</TextBlock>
+                <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#999">
+                    Dashboard → Domains. Il tuo dominio gratuito è già lì, tipo:
+                    abc-def-123.ngrok-free.app
+                    Incolla solo il dominio, senza https://
+                </TextBlock>
+                <HyperlinkButton NavigateUri="https://dashboard.ngrok.com/domains" FontSize="12">Vai ai Domains →</HyperlinkButton>
+                <TextBox x:Name="DomainBox"
+                         PlaceholderText="abc-def-123.ngrok-free.app"
+                         FontFamily="Consolas"
+                         FontSize="12" />
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="ErrorText" Foreground="#E85D4D" FontSize="12" Visibility="Collapsed" TextWrapping="Wrap" />
+
+    </StackPanel>
+</ContentDialog>

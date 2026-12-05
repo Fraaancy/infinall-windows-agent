@@ -14,11 +14,19 @@ internal sealed class DesktopSettings
     public int McpPort { get; set; } = 4876;
     public int PanelPort { get; set; } = 4877;
 
+    // ngrok — link fisso
+    public string NgrokAuthToken { get; set; } = string.Empty;
+    public string NgrokDomain { get; set; } = string.Empty;
+
     public static string SettingsDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "InfinallWindowsAgent");
 
     public static string SettingsPath => Path.Combine(SettingsDirectory, "desktop-settings.json");
+
+    public bool NgrokConfigured =>
+        !string.IsNullOrWhiteSpace(NgrokAuthToken) &&
+        !string.IsNullOrWhiteSpace(NgrokDomain);
 
     public static DesktopSettings LoadOrCreate()
     {
@@ -38,6 +46,8 @@ internal sealed class DesktopSettings
         }
 
         settings ??= new DesktopSettings();
+
+        // Il token MCP è fisso: si genera una sola volta e non cambia più.
         if (string.IsNullOrWhiteSpace(settings.AccessToken) || settings.AccessToken.Length < 32)
             settings.AccessToken = GenerateToken();
 
