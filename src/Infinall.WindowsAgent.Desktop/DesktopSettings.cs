@@ -9,13 +9,13 @@ internal sealed class DesktopSettings
 {
     public const string InfinallAppUrl = "https://app.infinall.ai";
 
-    /// <summary>Cartella predefinita per i percorsi relativi; l'agente può comunque usare percorsi assoluti in tutto il PC.</summary>
+    /// <summary>Cartella predefinita per i percorsi relativi; l'agente può usare percorsi assoluti in tutto il PC.</summary>
     public string Workspace { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public string AccessToken { get; set; } = string.Empty;
     public int McpPort { get; set; } = 4876;
     public int PanelPort { get; set; } = 4877;
 
-    // ngrok: dominio e credenziali persistono anche dopo spegnimento e riavvio del PC.
+    // Dominio e credenziali persistono anche dopo spegnimento e riavvio del PC.
     public string NgrokAuthToken { get; set; } = string.Empty;
     public string NgrokDomain { get; set; } = string.Empty;
 
@@ -25,9 +25,11 @@ internal sealed class DesktopSettings
 
     public static string SettingsPath => Path.Combine(SettingsDirectory, "desktop-settings.json");
 
+    public string NormalizedNgrokDomain => NormalizeDomain(NgrokDomain);
+
     public bool NgrokConfigured =>
         !string.IsNullOrWhiteSpace(NgrokAuthToken) &&
-        !string.IsNullOrWhiteSpace(NgrokDomain);
+        !string.IsNullOrWhiteSpace(NormalizedNgrokDomain);
 
     public static DesktopSettings LoadOrCreate()
     {
@@ -40,9 +42,9 @@ internal sealed class DesktopSettings
             {
                 settings = JsonSerializer.Deserialize<DesktopSettings>(File.ReadAllText(SettingsPath));
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {
-                // Una configurazione corrotta viene rigenerata.
+                DesktopLog.Write("settings", ex);
             }
         }
 
@@ -57,6 +59,9 @@ internal sealed class DesktopSettings
             settings.Workspace.Equals(legacyWorkspace, StringComparison.OrdinalIgnoreCase))
             settings.Workspace = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
+        settings.NgrokAuthToken = settings.NgrokAuthToken.Trim();
+        settings.NgrokDomain = NormalizeDomain(settings.NgrokDomain);
+
         Directory.CreateDirectory(settings.Workspace);
         settings.Save();
         return settings;
@@ -65,7 +70,29 @@ internal sealed class DesktopSettings
     public void Save()
     {
         Directory.CreateDirectory(SettingsDirectory);
+        NgrokAuthToken = NgrokAuthToken.Trim();
+        NgrokDomain = NormalizeDomain(NgrokDomain);
         File.WriteAllText(SettingsPath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        DesktopLog.Write("settings", $"Impostazioni salvate. Dominio ngrok configurato: {!string.IsNullOrWhiteSpace(NgrokDomain)}; porta MCP: {McpPort}.");
+    }
+
+    public static string NormalizeDomain(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+
+        var value = raw.Trim();
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
+            return uri.Host.Trim().ToLowerInvariant();
+
+        var slash = value.IndexOf('/');
+        if (slash >= 0) value = value[..slash];
+
+        return value
+            .Replace("https://", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace("http://", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Trim()
+            .TrimEnd('/')
+            .ToLowerInvariant();
     }
 
     private static string GenerateToken()
