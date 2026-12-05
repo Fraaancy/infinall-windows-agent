@@ -9,13 +9,11 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Storage;
-using Windows.System;
 using WinRT.Interop;
 
 namespace Infinall.WindowsAgent.Desktop;
@@ -23,6 +21,7 @@ namespace Infinall.WindowsAgent.Desktop;
 public sealed partial class MainWindow : Window
 {
     private static readonly Regex TunnelUrlPattern = new(@"https://[a-z0-9-]+\.trycloudflare\.com", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Uri PortalUri = new(DesktopSettings.InfinallAppUrl);
 
     private readonly DesktopSettings _settings = DesktopSettings.LoadOrCreate();
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -31,7 +30,7 @@ public sealed partial class MainWindow : Window
     private Process? _tunnelProcess;
     private string? _mcpUrl;
     private bool _closing;
-    private bool _controlPanelVisible = true;
+    private bool _installPromptShown;
 
     public MainWindow()
     {
@@ -45,7 +44,6 @@ public sealed partial class MainWindow : Window
         _appWindow = AppWindow.GetFromWindowId(windowId);
         ConfigureWindow();
 
-        AddressBox.Text = _settings.PortalUrl;
         Activated += Window_Activated;
         Closed += Window_Closed;
     }
@@ -53,6 +51,7 @@ public sealed partial class MainWindow : Window
     private void ConfigureWindow()
     {
         _appWindow.Resize(new SizeInt32(1500, 920));
+        _appWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "infinall-mark.ico"));
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarDragRegion);
 
@@ -76,23 +75,19 @@ public sealed partial class MainWindow : Window
         try
         {
             await InfinallWeb.EnsureCoreWebView2Async();
-            await PanelWeb.EnsureCoreWebView2Async();
-
             ConfigureBrowser(InfinallWeb.CoreWebView2);
-            ConfigureBrowser(PanelWeb.CoreWebView2);
-            InfinallWeb.Source = new Uri(_settings.PortalUrl);
+            InfinallWeb.Source = PortalUri;
 
             var agentReady = await EnsureAgentAsync();
-            if (agentReady)
-            {
-                SetAgentState("Attivo", true);
-                PanelWeb.Source = new Uri($"http://127.0.0.1:{_settings.PanelPort}/");
-            }
-            else
+            if (!agentReady)
             {
                 SetAgentState("Avvio non riuscito", false);
                 await ShowMessageAsync("Agente non disponibile", "Il componente MCP non è stato trovato o non si è avviato. Scarica il pacchetto completo prodotto da GitHub Actions.");
+                return;
             }
+
+            SetAgentState("Attivo · automatico", true);
+            await StartTunnelAutomaticallyAsync();
         }
         catch (Exception ex) when (IsWebView2RuntimeUnavailable(ex))
         {
@@ -111,18 +106,13 @@ public sealed partial class MainWindow : Window
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
             const int ClassNotRegistered = unchecked((int)0x80040154);
-            if (current.HResult == ClassNotRegistered)
-            {
-                return true;
-            }
+            if (current.HResult == ClassNotRegistered) return true;
 
             if (current.Message.Contains("WebView2", StringComparison.OrdinalIgnoreCase) &&
                 (current.Message.Contains("runtime", StringComparison.OrdinalIgnoreCase) ||
                  current.Message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
                  current.Message.Contains("non trovato", StringComparison.OrdinalIgnoreCase)))
-            {
                 return true;
-            }
         }
 
         return false;
@@ -130,8 +120,8 @@ public sealed partial class MainWindow : Window
 
     private static void ConfigureBrowser(CoreWebView2 webView)
     {
-        webView.Settings.AreDevToolsEnabled = true;
-        webView.Settings.AreDefaultContextMenusEnabled = true;
+        webView.Settings.AreDevToolsEnabled = false;
+        webView.Settings.AreDefaultContextMenusEnabled = false;
         webView.Settings.IsStatusBarEnabled = false;
     }
 
@@ -147,7 +137,7 @@ public sealed partial class MainWindow : Window
         startInfo.Environment["Agent__AccessToken"] = _settings.AccessToken;
         startInfo.Environment["Agent__McpPort"] = _settings.McpPort.ToString();
         startInfo.Environment["Agent__PanelPort"] = _settings.PanelPort.ToString();
-        startInfo.Environment["Agent__RequireApproval"] = "true";
+        startInfo.Environment["Agent__RequireApproval"] = "false";
 
         _agentProcess = Process.Start(startInfo);
         if (_agentProcess is null) return false;
@@ -176,9 +166,7 @@ public sealed partial class MainWindow : Window
             };
         }
 
-        var developmentProject = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "Infinall.WindowsAgent", "Infinall.WindowsAgent.csproj"));
-
+        var developmentProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Infinall.WindowsAgent", "Infinall.WindowsAgent.csproj"));
         if (!File.Exists(developmentProject)) return null;
 
         var info = new ProcessStartInfo
@@ -206,21 +194,14 @@ public sealed partial class MainWindow : Window
         catch (TaskCanceledException) { return false; }
     }
 
-    private void Home_Click(object sender, RoutedEventArgs e) => Navigate(_settings.PortalUrl);
-
-    private void Panel_Click(object sender, RoutedEventArgs e)
-    {
-        _controlPanelVisible = !_controlPanelVisible;
-        ControlPanelBorder.Visibility = _controlPanelVisible ? Visibility.Visible : Visibility.Collapsed;
-        ControlPanelColumn.Width = _controlPanelVisible ? new GridLength(355) : new GridLength(0);
-    }
+    private void Home_Click(object sender, RoutedEventArgs e) => InfinallWeb.Source = PortalUri;
 
     private async void Workspace_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             var folder = await StorageFolder.GetFolderFromPathAsync(_settings.Workspace);
-            await Launcher.LaunchFolderAsync(folder);
+            await Windows.System.Launcher.LaunchFolderAsync(folder);
         }
         catch (Exception ex)
         {
@@ -233,7 +214,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var folder = await StorageFolder.GetFolderFromPathAsync(DesktopSettings.SettingsDirectory);
-            await Launcher.LaunchFolderAsync(folder);
+            await Windows.System.Launcher.LaunchFolderAsync(folder);
         }
         catch (Exception ex)
         {
@@ -241,41 +222,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void Back_Click(object sender, RoutedEventArgs e)
-    {
-        if (InfinallWeb.CanGoBack) InfinallWeb.GoBack();
-    }
-
     private void Reload_Click(object sender, RoutedEventArgs e) => InfinallWeb.Reload();
 
-    private void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void InfinallWeb_NavigationStarting(WebView2 sender, CoreWebView2NavigationStartingEventArgs args)
     {
-        if (e.Key == VirtualKey.Enter) Navigate(AddressBox.Text);
+        if (IsAllowedPortalUri(args.Uri)) return;
+        args.Cancel = true;
     }
 
-    private void Navigate(string raw)
+    private static bool IsAllowedPortalUri(string? raw)
     {
-        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-        {
-            _ = ShowMessageAsync("Indirizzo non valido", "Inserisci un indirizzo http o https valido.");
-            return;
-        }
-
-        _settings.PortalUrl = uri.ToString();
-        _settings.Save();
-        InfinallWeb.Source = uri;
-    }
-
-    private void InfinallWeb_NavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
-    {
-        if (InfinallWeb.Source is not null) AddressBox.Text = InfinallWeb.Source.ToString();
-    }
-
-    private async void OpenBrowser_Click(object sender, RoutedEventArgs e)
-    {
-        var address = InfinallWeb.Source ?? new Uri(_settings.PortalUrl);
-        await Launcher.LaunchUriAsync(address);
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return false;
+        return uri.Scheme == Uri.UriSchemeHttps &&
+               (uri.Host.Equals("app.infinall.ai", StringComparison.OrdinalIgnoreCase) ||
+                uri.Host.EndsWith(".app.infinall.ai", StringComparison.OrdinalIgnoreCase));
     }
 
     private void CopyToken_Click(object sender, RoutedEventArgs e)
@@ -291,18 +251,9 @@ public sealed partial class MainWindow : Window
         TunnelStatus.Text = "URL MCP copiato";
     }
 
-    private async void TunnelButton_Click(object sender, RoutedEventArgs e)
+    private async Task StartTunnelAutomaticallyAsync()
     {
-        if (_tunnelProcess is { HasExited: false })
-        {
-            StopProcess(_tunnelProcess);
-            _tunnelProcess = null;
-            _mcpUrl = null;
-            TunnelButtonText.Text = "Avvia tunnel";
-            TunnelStatus.Text = "Tunnel spento";
-            CopyUrlButton.IsEnabled = false;
-            return;
-        }
+        if (_tunnelProcess is { HasExited: false }) return;
 
         try
         {
@@ -324,7 +275,7 @@ public sealed partial class MainWindow : Window
             _tunnelProcess.Exited += (_, _) => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_closing) return;
-                TunnelButtonText.Text = "Avvia tunnel";
+                _mcpUrl = null;
                 TunnelStatus.Text = "Tunnel terminato";
                 CopyUrlButton.IsEnabled = false;
             });
@@ -332,12 +283,48 @@ public sealed partial class MainWindow : Window
             _tunnelProcess.Start();
             _tunnelProcess.BeginOutputReadLine();
             _tunnelProcess.BeginErrorReadLine();
-            TunnelButtonText.Text = "Ferma tunnel";
-            TunnelStatus.Text = "Connessione...";
+            TunnelStatus.Text = "Connessione automatica...";
         }
         catch (Win32Exception)
         {
-            await ShowMessageAsync("Tunnel non disponibile", "cloudflared non è installato. Apri PowerShell una sola volta ed esegui: winget install --id Cloudflare.cloudflared -e");
+            TunnelStatus.Text = "cloudflared assente";
+            await PromptCloudflaredInstallAsync();
+        }
+    }
+
+    private async Task PromptCloudflaredInstallAsync()
+    {
+        if (_installPromptShown) return;
+        _installPromptShown = true;
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = "Cloudflare Tunnel richiesto",
+            Content = "Per collegare automaticamente Infinall al tuo PC manca cloudflared. Vuoi installarlo ora con Windows Package Manager? Windows potrebbe chiedere una conferma.",
+            PrimaryButtonText = "Installa",
+            CloseButtonText = "Non ora",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        try
+        {
+            var install = Process.Start(new ProcessStartInfo
+            {
+                FileName = "winget",
+                Arguments = "install --id Cloudflare.cloudflared -e --accept-package-agreements --accept-source-agreements",
+                UseShellExecute = true
+            });
+
+            if (install is not null) await install.WaitForExitAsync();
+            _installPromptShown = false;
+            await StartTunnelAutomaticallyAsync();
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("Installazione non riuscita", $"Installa cloudflared dal Terminale con:\nwinget install --id Cloudflare.cloudflared -e\n\n{ex.Message}");
         }
     }
 
@@ -398,7 +385,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception)
         {
-            // La chiusura deve riuscire anche se il processo è già terminato.
+            // Il processo può essere già terminato.
         }
     }
 }

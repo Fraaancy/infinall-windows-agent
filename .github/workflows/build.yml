@@ -20,6 +20,10 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Prepare Infinall app icon
+        shell: pwsh
+        run: .\scripts\prepare-assets.ps1
+
       - name: Restore server
         run: dotnet restore .\src\Infinall.WindowsAgent\Infinall.WindowsAgent.csproj
 

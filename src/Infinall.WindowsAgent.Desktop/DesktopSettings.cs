@@ -7,9 +7,10 @@ namespace Infinall.WindowsAgent.Desktop;
 
 internal sealed class DesktopSettings
 {
+    public const string InfinallAppUrl = "https://app.infinall.ai";
+
     public string Workspace { get; set; } = @"C:\InfinallWorkspace";
     public string AccessToken { get; set; } = string.Empty;
-    public string PortalUrl { get; set; } = "https://infinall.ai";
     public int McpPort { get; set; } = 4876;
     public int PanelPort { get; set; } = 4877;
 

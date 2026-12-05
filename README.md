@@ -1,96 +1,51 @@
 # Infinall Windows Agent
 
-App **WinUI 3 per Windows 11** che integra Infinall Chat e permette alla chat, tramite MCP, di creare file, compilare progetti, leggere errori e avviare applicazioni nel workspace locale. Le operazioni sensibili richiedono conferma nel pannello dell'app.
+App **WinUI 3 per Windows 11** che integra Infinall Chat e permette alla chat, tramite MCP, di creare file, compilare progetti, leggere errori e avviare applicazioni nel workspace locale.
 
-## Scaricare l'app gia compilata
+## Scaricare l'app già compilata
 
-Non serve compilare nulla sul PC.
-
-1. Apri la pagina **Actions** del repository.
+1. Apri https://github.com/Fraaancy/infinall-windows-agent/actions
 2. Apri l'ultima esecuzione verde di **Build Windows EXE** sul branch `feature/desktop-control-center`.
-3. In **Artifacts**, scarica `InfinallWindowsAgent-win-x64-exe`.
+3. Scarica l'artifact `InfinallWindowsAgent-win-x64-exe`.
 4. Estrai completamente lo ZIP, per esempio in `C:\InfinallWindowsAgent`.
 5. Avvia `Infinall.WindowsAgent.Desktop.exe`.
 
-> Non avviare l'EXE direttamente dentro lo ZIP e non separarlo dalla cartella `agent`. Il pacchetto e' self-contained: non richiede .NET 8 installato.
+Il pacchetto è self-contained: non richiede .NET 8 installato. Non avviare l'EXE dentro lo ZIP e non separarlo dalla cartella `agent`.
 
-Link diretto alle Actions:
+## Funzionamento automatico
 
-https://github.com/Fraaancy/infinall-windows-agent/actions
+All'apertura l'app:
 
-## Primo avvio
+- carica esclusivamente `https://app.infinall.ai`;
+- avvia il server MCP locale;
+- esegue automaticamente le operazioni MCP consentite nel workspace;
+- avvia automaticamente Cloudflare Tunnel;
+- se `cloudflared` manca, propone di installarlo con `winget`;
+- chiude agente e tunnel quando esci dall'app.
 
-L'app genera automaticamente:
+La barra degli indirizzi e il comando **Apri nel browser** non sono presenti. La navigazione della WebView è limitata al dominio `app.infinall.ai`.
 
-- un token MCP casuale;
-- il workspace `C:\InfinallWorkspace`;
-- la configurazione in `%LOCALAPPDATA%\InfinallWindowsAgent`;
-- il server MCP locale sulle porte 4876 e 4877.
+## Collegamento MCP
 
-Per creare l'URL HTTPS serve `cloudflared`. Va installato una sola volta:
+Quando lo stato diventa **Tunnel attivo**:
 
-```powershell
-winget install --id Cloudflare.cloudflared -e
-```
+1. copia l'URL MCP dalla scheda Connessione MCP;
+2. copia il token dall'icona a forma di chiave nella barra laterale;
+3. configura in Infinall un server chiamato `Windows 11 Agent` con quell'URL e token.
 
-Dopo l'installazione riapri l'app e:
+I tunnel rapidi generano un URL temporaneo: se cambia, va aggiornato nella configurazione MCP.
 
-1. premi **Avvia tunnel**;
-2. attendi `Tunnel attivo`;
-3. premi **Copia URL MCP**;
-4. premi **Copia token**;
-5. nelle impostazioni MCP di Infinall crea il connettore:
-   - **Name:** `Windows 11 Agent`
-   - **MCP server URL:** URL copiato, gia completo di `/mcp`
-   - **Access token:** token copiato.
+## Sicurezza
 
-La selezione del modello resta quella di Infinall Chat dentro l'app.
+La modalità richiesta esegue le operazioni senza conferma manuale, ma mantiene questi limiti:
 
-## Interfaccia Windows 11
-
-La shell desktop usa WinUI 3 e Windows App SDK, con:
-
-- materiale Mica e controlli Fluent;
-- Infinall Chat incorporato con WebView2;
-- pannello locale per approvare o rifiutare azioni;
-- stato dell'agente e del tunnel;
-- copia rapida di URL MCP e token;
-- arresto automatico dell'agente e del tunnel quando chiudi l'app.
-
-## Architettura
-
-```text
-App WinUI 3
-├─ Infinall.ai in WebView2
-├─ pannello approvazioni locale
-├─ server MCP locale avviato automaticamente
-└─ cloudflared opzionale per URL HTTPS
-
-Infinall Chat -> URL HTTPS -> agente locale:4876 -> C:\InfinallWorkspace
-                                  pannello:4877, solo localhost
-```
-
-La porta 4876 espone solo `/mcp` e `/health`. Il pannello sulla 4877 non viene pubblicato dal tunnel.
-
-## Strumenti MCP
-
-| Tool | Cosa fa | Approvazione |
-|---|---|---|
-| `agent_status` | Stato, blocco, code e processi | No |
-| `workspace_info` | Workspace ed eseguibili consentiti | No |
-| `list_files` | Elenca file e cartelle | No |
-| `read_file` | Legge un file di testo | No |
-| `write_file` | Crea o sovrascrive un file | Si |
-| `delete_path` | Elimina file o cartella | Si |
-| `run_command` | Esegue un comando e restituisce i log | Si |
-| `launch_process` | Avvia un processo senza attenderlo | Si |
-| `open_path` | Apre file, exe o cartella sul desktop | Si |
-| `list_processes` | Elenca processi avviati dall'agente | No |
-| `stop_process` | Termina un processo dell'agente | No |
+- token Bearer casuale;
+- accesso ai file limitato a `C:\InfinallWorkspace`;
+- eseguibili limitati dalla allowlist;
+- comandi avviati senza shell implicita;
+- niente elevazione amministrativa automatica, eccetto la conferma Windows eventualmente richiesta durante l'installazione esplicita di `cloudflared`.
 
 ## Compilazione manuale
-
-Serve Windows 11 con .NET 8 SDK:
 
 ```powershell
 git clone https://github.com/Fraaancy/infinall-windows-agent.git
@@ -105,21 +60,3 @@ Output:
 artifacts\InfinallWindowsAgent\Infinall.WindowsAgent.Desktop.exe
 artifacts\InfinallWindowsAgent-win-x64.zip
 ```
-
-## Sicurezza
-
-Le regole complete sono in [docs/SECURITY.md](docs/SECURITY.md). In breve:
-
-- token Bearer casuale;
-- operazioni limitate al workspace;
-- comandi limitati da allowlist e avviati senza shell;
-- approvazione locale per scrittura, cancellazione, compilazione e avvio;
-- pannello accessibile solo da localhost;
-- nessuna elevazione amministrativa automatica.
-
-## Limiti attuali
-
-- il tunnel rapido crea un URL temporaneo, quindi dopo un nuovo tunnel va aggiornato il connettore MCP;
-- `cloudflared` va installato separatamente una sola volta;
-- il registro operativo si azzera quando l'agente viene chiuso;
-- il pacchetto non e' ancora firmato: Windows SmartScreen puo' mostrare un avviso alla prima apertura.
