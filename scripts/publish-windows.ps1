@@ -29,6 +29,7 @@ Write-Host "Compilo il server MCP..." -ForegroundColor Cyan
 dotnet publish (Join-Path $root "src\Infinall.WindowsAgent\Infinall.WindowsAgent.csproj") `
     -c Release -r $Runtime --self-contained $selfContainedValue -o $agentOut `
     -p:PublishSingleFile=false
+if ($LASTEXITCODE -ne 0) { throw "Compilazione del server MCP non riuscita (codice $LASTEXITCODE)." }
 
 Write-Host "Compilo l'app WinUI 3..." -ForegroundColor Cyan
 dotnet publish (Join-Path $root "src\Infinall.WindowsAgent.Desktop\Infinall.WindowsAgent.Desktop.csproj") `
@@ -36,6 +37,10 @@ dotnet publish (Join-Path $root "src\Infinall.WindowsAgent.Desktop\Infinall.Wind
     -p:WindowsPackageType=None `
     -p:WindowsAppSDKSelfContained=true `
     -p:PublishSingleFile=false
+if ($LASTEXITCODE -ne 0) { throw "Compilazione dell'app WinUI 3 non riuscita (codice $LASTEXITCODE)." }
+
+$exePath = Join-Path $desktopOut "Infinall.WindowsAgent.Desktop.exe"
+if (-not (Test-Path $exePath)) { throw "EXE non trovato dopo la compilazione: $exePath" }
 
 $readme = @"
 INFINALL WINDOWS AGENT
@@ -58,5 +63,5 @@ Compress-Archive -Path (Join-Path $desktopOut "*") -DestinationPath $zipPath
 
 Write-Host ""
 Write-Host "Build completata:" -ForegroundColor Green
-Write-Host "  EXE : $desktopOut\Infinall.WindowsAgent.Desktop.exe"
+Write-Host "  EXE : $exePath"
 Write-Host "  ZIP : $zipPath"
