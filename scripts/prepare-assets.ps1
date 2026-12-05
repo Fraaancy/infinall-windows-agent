@@ -66,6 +66,74 @@ function New-FallbackLogo([string]$target) {
     }
 }
 
+# Genera un vero ICO Windows multi-risoluzione (16..256 px) in PowerShell puro.
+# Niente Add-Type: compilare C# a runtime su PowerShell 7 richiede di referenziare
+# a mano assembly interni di System.Drawing che cambiano a ogni versione di .NET.
+function New-MultiSizeIcon([string]$sourcePath, [string]$targetPath) {
+    $sizes = @(16, 20, 24, 32, 40, 48, 64, 128, 256)
+    $frames = New-Object 'System.Object[]' $sizes.Count
+
+    $source = [System.Drawing.Image]::FromFile($sourcePath)
+    try {
+        for ($i = 0; $i -lt $sizes.Count; $i++) {
+            $size = $sizes[$i]
+            $bitmap = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $stream = New-Object System.IO.MemoryStream
+            try {
+                $graphics.Clear([System.Drawing.Color]::Transparent)
+                $graphics.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+                $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+                $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                $graphics.DrawImage($source, 0, 0, $size, $size)
+                $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+                $frames[$i] = [byte[]]$stream.ToArray()
+            } finally {
+                $stream.Dispose()
+                $graphics.Dispose()
+                $bitmap.Dispose()
+            }
+        }
+    } finally {
+        $source.Dispose()
+    }
+
+    $file = [System.IO.File]::Create($targetPath)
+    $writer = New-Object System.IO.BinaryWriter($file)
+    try {
+        # ICONDIR
+        $writer.Write([uint16]0)
+        $writer.Write([uint16]1)
+        $writer.Write([uint16]$sizes.Count)
+
+        # ICONDIRENTRY per ogni frame
+        $offset = 6 + (16 * $sizes.Count)
+        for ($i = 0; $i -lt $sizes.Count; $i++) {
+            $dimension = if ($sizes[$i] -ge 256) { 0 } else { $sizes[$i] }
+            $length = ([byte[]]$frames[$i]).Length
+            $writer.Write([byte]$dimension)
+            $writer.Write([byte]$dimension)
+            $writer.Write([byte]0)
+            $writer.Write([byte]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]32)
+            $writer.Write([uint32]$length)
+            $writer.Write([uint32]$offset)
+            $offset += $length
+        }
+
+        # Dati PNG dei frame
+        for ($i = 0; $i -lt $sizes.Count; $i++) {
+            $writer.Write([byte[]]$frames[$i])
+        }
+    } finally {
+        $writer.Dispose()
+        $file.Dispose()
+    }
+}
+
 # Se nel repo c'e' gia' infinall-mark.png (il logo ufficiale), viene usato cosi' com'e'.
 # Altrimenti si prova a scaricarlo; se non e' disponibile si genera il marchio di riserva.
 if (-not (Test-Path $png)) {
@@ -97,86 +165,8 @@ if (-not (Test-Path $png)) {
     Write-Host "Uso il logo presente nel repository: $png" -ForegroundColor Green
 }
 
-# Genera un vero ICO Windows multi-risoluzione (16..256 px) cosi' la barra delle
-# applicazioni usa il frame giusto invece di ridimensionare male un'unica immagine.
-# Nota: niente generics (List<T>) perche' Add-Type in PowerShell 7 non referenzia
-# System.Collections di default e la compilazione fallirebbe.
-$icoBuilder = @'
-using System;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.IO;
-
-public static class InfinallIconBuilder
-{
-    public static void Build(string sourcePath, string targetPath)
-    {
-        int[] sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 128, 256 };
-        byte[][] frames = new byte[sizes.Length][];
-
-        using (Image source = Image.FromFile(sourcePath))
-        {
-            for (int i = 0; i < sizes.Length; i++)
-            {
-                int size = sizes[i];
-                using (Bitmap bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb))
-                using (Graphics graphics = Graphics.FromImage(bitmap))
-                using (MemoryStream stream = new MemoryStream())
-                {
-                    graphics.Clear(Color.Transparent);
-                    graphics.CompositingMode = CompositingMode.SourceCopy;
-                    graphics.CompositingQuality = CompositingQuality.HighQuality;
-                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    graphics.SmoothingMode = SmoothingMode.HighQuality;
-                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    graphics.DrawImage(source, new Rectangle(0, 0, size, size));
-                    bitmap.Save(stream, ImageFormat.Png);
-                    frames[i] = stream.ToArray();
-                }
-            }
-        }
-
-        using (FileStream file = File.Create(targetPath))
-        using (BinaryWriter writer = new BinaryWriter(file))
-        {
-            writer.Write((ushort)0);
-            writer.Write((ushort)1);
-            writer.Write((ushort)sizes.Length);
-
-            int offset = 6 + (16 * sizes.Length);
-            for (int i = 0; i < sizes.Length; i++)
-            {
-                byte dimension = (byte)(sizes[i] == 256 ? 0 : sizes[i]);
-                writer.Write(dimension);
-                writer.Write(dimension);
-                writer.Write((byte)0);
-                writer.Write((byte)0);
-                writer.Write((ushort)1);
-                writer.Write((ushort)32);
-                writer.Write((uint)frames[i].Length);
-                writer.Write((uint)offset);
-                offset += frames[i].Length;
-            }
-
-            for (int i = 0; i < frames.Length; i++)
-                writer.Write(frames[i]);
-        }
-    }
-}
-'@
-
-$drawingAssembly = [System.Drawing.Bitmap].Assembly.Location
-$referenced = @($drawingAssembly)
-# In PowerShell 7 (.NET) i tipi base di System.Drawing (Color, Rectangle, Point) stanno in System.Drawing.Primitives.
-try {
-    $primitives = [System.Reflection.Assembly]::Load("System.Drawing.Primitives")
-    if ($primitives -and $primitives.Location) { $referenced += $primitives.Location }
-} catch { }
-
-Add-Type -TypeDefinition $icoBuilder -ReferencedAssemblies $referenced
 Write-Host "Creo l'icona Windows multi-risoluzione..." -ForegroundColor Cyan
-[InfinallIconBuilder]::Build($png, $ico)
+New-MultiSizeIcon $png $ico
 
 if (-not (Test-Path $ico) -or (Get-Item $ico).Length -lt 1000) {
     throw "Creazione dell'icona fallita: $ico"
