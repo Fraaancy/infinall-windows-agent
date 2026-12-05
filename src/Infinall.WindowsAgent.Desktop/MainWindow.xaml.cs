@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -20,16 +24,21 @@ namespace Infinall.WindowsAgent.Desktop;
 public sealed partial class MainWindow : Window
 {
     private static readonly Uri PortalUri = new(DesktopSettings.InfinallAppUrl);
+    private const string AgentProcessName = "Infinall.WindowsAgent";
 
     private readonly DesktopSettings _settings = DesktopSettings.LoadOrCreate();
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private readonly SemaphoreSlim _dialogGate = new(1, 1);
+    private readonly SemaphoreSlim _startGate = new(1, 1);
     private readonly AppWindow _appWindow;
+    private readonly Queue<string> _agentOutput = new();
+    private readonly Queue<string> _tunnelOutput = new();
+
     private Process? _agentProcess;
     private Process? _tunnelProcess;
-    private string? _mcpUrl;
     private string _agentStatus = "Avvio...";
-    private string _tunnelStatus = "Avvio automatico...";
-    private bool _mcpConnected;
+    private string _tunnelStatus = "In attesa dell'agente...";
+    private string? _lastError;
     private bool _closing;
 
     public MainWindow()
@@ -48,10 +57,18 @@ public sealed partial class MainWindow : Window
         Closed += Window_Closed;
     }
 
+    /// <summary>L'URL MCP è noto appena il dominio è salvato: non dipende dallo stato del tunnel.</summary>
+    private string? McpUrl => string.IsNullOrWhiteSpace(_settings.NormalizedNgrokDomain)
+        ? null
+        : $"https://{_settings.NormalizedNgrokDomain}/mcp";
+
     private void ConfigureWindow()
     {
         _appWindow.Resize(new SizeInt32(1500, 920));
-        _appWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "infinall-mark.ico"));
+
+        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "infinall-mark.ico");
+        if (File.Exists(icon)) _appWindow.SetIcon(icon);
+
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarDragRegion);
 
@@ -67,269 +84,154 @@ public sealed partial class MainWindow : Window
     private void Window_Activated(object sender, WindowActivatedEventArgs args)
     {
         Activated -= Window_Activated;
-        _ = InitializeAsync();
+        DesktopLog.Section("Avvio app");
+        DesktopLog.Write("app", $"Cartella app: {AppContext.BaseDirectory}");
+        _ = InitializeWebAsync();
+        _ = StartServicesAsync();
     }
 
-    private async Task InitializeAsync()
+    // ---------------------------------------------------------------- Sito
+
+    private async Task InitializeWebAsync()
     {
         try
         {
             await InfinallWeb.EnsureCoreWebView2Async();
             ConfigureBrowser(InfinallWeb.CoreWebView2);
             InfinallWeb.Source = PortalUri;
-
-            var agentReady = await EnsureAgentAsync();
-            if (!agentReady)
-            {
-                SetAgentState("Avvio non riuscito", false);
-                await ShowMessageAsync("Agente non disponibile", "Il componente MCP non è stato trovato o non si è avviato. Scarica il pacchetto completo prodotto da GitHub Actions.");
-                return;
-            }
-
-            SetAgentState("Attivo · automatico", true);
-            await EnsureNgrokAndStartTunnelAsync();
+            DesktopLog.Write("web", "WebView2 pronto, carico app.infinall.ai");
         }
         catch (Exception ex) when (IsWebView2RuntimeUnavailable(ex))
         {
-            SetAgentState("WebView2 non disponibile", false);
+            DesktopLog.Write("web", ex);
             await ShowMessageAsync("Componente WebView2 mancante", "Installa o aggiorna Microsoft Edge WebView2 Runtime, quindi riapri l'app.");
         }
         catch (Exception ex)
         {
-            SetAgentState("Errore di avvio", false);
-            await ShowMessageAsync("Errore", ex.Message);
+            DesktopLog.Write("web", ex);
+            await ShowMessageAsync("Errore nel caricamento di Infinall", ex.Message);
         }
     }
 
-    private async Task EnsureNgrokAndStartTunnelAsync()
+    // ---------------------------------------------------------------- Agente + tunnel
+
+    private async Task StartServicesAsync()
     {
-        if (!IsCommandAvailable("ngrok"))
-        {
-            SetTunnelState("ngrok assente", false);
-            var installed = await PromptNgrokInstallAsync();
-            if (!installed) return;
-        }
-
-        if (!_settings.NgrokConfigured)
-        {
-            var configured = await ShowNgrokSetupDialogAsync();
-            if (!configured) return;
-        }
-
-        await AuthenticateNgrokAsync();
-        await StartNgrokTunnelAsync();
-    }
-
-    private async Task<bool> PromptNgrokInstallAsync()
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = "ngrok richiesto",
-            Content = "Per il link fisso l'app usa ngrok. Vuoi installarlo ora con Windows Package Manager?",
-            PrimaryButtonText = "Installa",
-            CloseButtonText = "Non ora",
-            DefaultButton = ContentDialogButton.Primary
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
-
+        if (!await _startGate.WaitAsync(0)) return;
         try
         {
-            SetTunnelState("Installazione ngrok...", false);
-            var install = Process.Start(new ProcessStartInfo
-            {
-                FileName = "winget",
-                Arguments = "install --id Ngrok.Ngrok -e --accept-package-agreements --accept-source-agreements",
-                UseShellExecute = true
-            });
-            if (install is not null) await install.WaitForExitAsync();
+            _lastError = null;
 
-            if (!IsCommandAvailable("ngrok"))
+            SetAgentState("Avvio...");
+            var agentError = await StartAgentAsync();
+            if (agentError is not null)
             {
-                await ShowMessageAsync("Installazione non riuscita", "Installa ngrok manualmente da https://ngrok.com/download poi riavvia l'app.");
-                return false;
+                Fail("agent", "Agente locale non avviato", agentError);
+                SetAgentState("Errore: " + agentError);
+                SetTunnelState("Non avviato: l'agente locale non è attivo", false);
+                return;
             }
-            return true;
+
+            SetAgentState($"Attivo · porta {_settings.McpPort}");
+            await EnsureNgrokAndStartTunnelAsync();
         }
         catch (Exception ex)
         {
-            await ShowMessageAsync("Errore installazione", ex.Message);
-            return false;
+            DesktopLog.Write("start", ex);
+            Fail("start", "Errore di avvio", ex.Message);
+            SetAgentState("Errore di avvio: " + ex.Message);
         }
-    }
-
-    private async Task<bool> ShowNgrokSetupDialogAsync()
-    {
-        var setupDlg = new NgrokSetupDialog { XamlRoot = RootGrid.XamlRoot };
-
-        while (true)
+        finally
         {
-            var result = await setupDlg.ShowAsync();
-            if (result != ContentDialogResult.Primary) return false;
-            if (!setupDlg.Validate()) continue;
-
-            _settings.NgrokAuthToken = setupDlg.AuthToken;
-            _settings.NgrokDomain = setupDlg.Domain;
-            _settings.Save();
-            return true;
+            _startGate.Release();
         }
     }
 
-    private async Task AuthenticateNgrokAsync()
+    private async Task<string?> StartAgentAsync()
     {
-        try
+        // Un agente rimasto aperto da una sessione precedente può avere un token o un codice vecchio:
+        // lo chiudo sempre e ne avvio uno nuovo.
+        KillProcessesByName(AgentProcessName, "agent");
+        await Task.Delay(400);
+
+        if (!IsPortFree(_settings.McpPort))
+            return $"la porta {_settings.McpPort} è occupata da un altro programma. Chiudilo oppure riavvia il PC.";
+        if (!IsPortFree(_settings.PanelPort))
+            return $"la porta {_settings.PanelPort} è occupata da un altro programma. Chiudilo oppure riavvia il PC.";
+
+        var startInfo = CreateAgentStartInfo(out var lookedAt);
+        if (startInfo is null)
         {
-            var info = new ProcessStartInfo
-            {
-                FileName = "ngrok",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            info.ArgumentList.Add("config");
-            info.ArgumentList.Add("add-authtoken");
-            info.ArgumentList.Add(_settings.NgrokAuthToken);
-
-            using var proc = Process.Start(info);
-            if (proc is not null) await proc.WaitForExitAsync();
+            DesktopLog.Write("agent", $"Eseguibile agente non trovato. Cercato in: {lookedAt}");
+            return "non trovo la cartella 'agent' accanto all'app. Estrai TUTTO lo ZIP in una cartella (non aprire l'exe da dentro lo ZIP) e non spostare la cartella 'agent'.";
         }
-        catch { }
-    }
 
-    private async Task StartNgrokTunnelAsync()
-    {
-        if (_tunnelProcess is { HasExited: false }) return;
-
-        var domain = _settings.NgrokDomain.TrimEnd('/');
-        _mcpUrl = $"https://{domain}/mcp";
-
-        try
-        {
-            var info = new ProcessStartInfo
-            {
-                FileName = "ngrok",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            info.ArgumentList.Add("http");
-            info.ArgumentList.Add("--url");
-            info.ArgumentList.Add($"https://{domain}");
-            info.ArgumentList.Add(_settings.McpPort.ToString());
-
-            _tunnelProcess = new Process { StartInfo = info, EnableRaisingEvents = true };
-            _tunnelProcess.Exited += (_, _) => DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_closing) return;
-                SetTunnelState("Tunnel ngrok terminato · riavvia l'app", false);
-            });
-
-            _tunnelProcess.Start();
-            _tunnelProcess.BeginOutputReadLine();
-            _tunnelProcess.BeginErrorReadLine();
-
-            SetTunnelState("Connessione ngrok...", false);
-            var reached = await WaitForTunnelAsync(domain);
-
-            SetTunnelState(reached
-                ? $"Attivo · {domain}"
-                : "Tunnel avviato · verifica nella dashboard ngrok", true);
-        }
-        catch (Win32Exception)
-        {
-            SetTunnelState("ngrok non trovato in PATH", false);
-            await ShowMessageAsync("ngrok non in PATH", "Chiudi e riapri l'app dopo aver installato ngrok, oppure scaricalo da https://ngrok.com/download e posizionalo in una cartella nel PATH.");
-        }
-    }
-
-    private async Task<bool> WaitForTunnelAsync(string domain)
-    {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
-        for (var i = 0; i < 20; i++)
-        {
-            await Task.Delay(500);
-            try
-            {
-                using var _ = await client.GetAsync($"https://{domain}/health");
-                return true;
-            }
-            catch { }
-        }
-        return false;
-    }
-
-    private static bool IsCommandAvailable(string command)
-    {
-        try
-        {
-            using var proc = Process.Start(new ProcessStartInfo
-            {
-                FileName = command,
-                Arguments = "version",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            proc?.WaitForExit(3000);
-            return proc?.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private static bool IsWebView2RuntimeUnavailable(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            const int ClassNotRegistered = unchecked((int)0x80040154);
-            if (current.HResult == ClassNotRegistered) return true;
-            if (current.Message.Contains("WebView2", StringComparison.OrdinalIgnoreCase) &&
-                (current.Message.Contains("runtime", StringComparison.OrdinalIgnoreCase) ||
-                 current.Message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
-                 current.Message.Contains("non trovato", StringComparison.OrdinalIgnoreCase)))
-                return true;
-        }
-        return false;
-    }
-
-    private static void ConfigureBrowser(CoreWebView2 webView)
-    {
-        webView.Settings.AreDevToolsEnabled = false;
-        webView.Settings.AreDefaultContextMenusEnabled = false;
-        webView.Settings.IsStatusBarEnabled = false;
-    }
-
-    private async Task<bool> EnsureAgentAsync()
-    {
-        if (await IsAgentHealthyAsync()) return true;
-
-        var startInfo = CreateAgentStartInfo();
-        if (startInfo is null) return false;
-
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
         startInfo.Environment["ASPNETCORE_URLS"] = $"http://127.0.0.1:{_settings.McpPort};http://127.0.0.1:{_settings.PanelPort}";
+        startInfo.Environment["URLS"] = startInfo.Environment["ASPNETCORE_URLS"];
+        startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
         startInfo.Environment["Agent__Workspace"] = _settings.Workspace;
         startInfo.Environment["Agent__AccessToken"] = _settings.AccessToken;
         startInfo.Environment["Agent__McpPort"] = _settings.McpPort.ToString();
         startInfo.Environment["Agent__PanelPort"] = _settings.PanelPort.ToString();
         startInfo.Environment["Agent__RequireApproval"] = "false";
+        startInfo.Environment["Agent__UnrestrictedFileSystem"] = "true";
+        startInfo.Environment["Agent__AllowAnyExecutable"] = "true";
 
-        _agentProcess = Process.Start(startInfo);
-        if (_agentProcess is null) return false;
+        DesktopLog.Write("agent", $"Avvio: {startInfo.FileName}");
 
-        for (var attempt = 0; attempt < 48; attempt++)
+        try
         {
-            await Task.Delay(250);
-            if (await IsAgentHealthyAsync()) return true;
-            if (_agentProcess.HasExited) return false;
+            _agentProcess = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+            _agentProcess.OutputDataReceived += (_, e) => Capture(_agentOutput, "agent", e.Data);
+            _agentProcess.ErrorDataReceived += (_, e) => Capture(_agentOutput, "agent!", e.Data);
+            _agentProcess.Exited += (_, _) =>
+            {
+                var code = SafeExitCode(_agentProcess);
+                DesktopLog.Write("agent", $"Processo agente terminato (codice {code}).");
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_closing) return;
+                    SetAgentState($"Terminato (codice {code}) · premi Riprova");
+                    SetTunnelState("Offline: l'agente locale si è chiuso", false);
+                });
+            };
+
+            _agentProcess.Start();
+            _agentProcess.BeginOutputReadLine();
+            _agentProcess.BeginErrorReadLine();
+        }
+        catch (Win32Exception ex)
+        {
+            DesktopLog.Write("agent", ex);
+            return "Windows ha impedito l'avvio dell'agente (" + ex.Message + "). Controlla che l'antivirus non lo blocchi.";
         }
 
-        return false;
+        for (var attempt = 0; attempt < 60; attempt++)
+        {
+            await Task.Delay(250);
+            if (await IsAgentHealthyAsync())
+            {
+                DesktopLog.Write("agent", "Agente attivo e raggiungibile su /health.");
+                return null;
+            }
+
+            if (_agentProcess.HasExited)
+            {
+                var tail = LastLines(_agentOutput, 4);
+                return $"l'agente si è chiuso subito (codice {SafeExitCode(_agentProcess)}). {tail}".Trim();
+            }
+        }
+
+        return "l'agente non risponde dopo 15 secondi. " + LastLines(_agentOutput, 4);
     }
 
-    private ProcessStartInfo? CreateAgentStartInfo()
+    private ProcessStartInfo? CreateAgentStartInfo(out string lookedAt)
     {
-        var packagedAgent = Path.Combine(AppContext.BaseDirectory, "agent", "Infinall.WindowsAgent.exe");
+        var packagedAgent = Path.Combine(AppContext.BaseDirectory, "agent", AgentProcessName + ".exe");
+        lookedAt = packagedAgent;
+
         if (File.Exists(packagedAgent))
         {
             return new ProcessStartInfo
@@ -341,7 +243,8 @@ public sealed partial class MainWindow : Window
             };
         }
 
-        var developmentProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Infinall.WindowsAgent", "Infinall.WindowsAgent.csproj"));
+        var developmentProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "Infinall.WindowsAgent", "Infinall.WindowsAgent.csproj"));
+        lookedAt += "; " + developmentProject;
         if (!File.Exists(developmentProject)) return null;
 
         var info = new ProcessStartInfo
@@ -369,7 +272,289 @@ public sealed partial class MainWindow : Window
         catch (TaskCanceledException) { return false; }
     }
 
+    private async Task EnsureNgrokAndStartTunnelAsync()
+    {
+        var ngrok = FindNgrok();
+        if (ngrok is null)
+        {
+            SetTunnelState("ngrok non installato", false);
+            ngrok = await PromptNgrokInstallAsync();
+            if (ngrok is null)
+            {
+                SetTunnelState("ngrok non installato · premi Riprova dopo averlo installato", false);
+                return;
+            }
+        }
+
+        DesktopLog.Write("tunnel", $"ngrok trovato: {ngrok}");
+
+        if (!_settings.NgrokConfigured)
+        {
+            SetTunnelState("Configurazione ngrok richiesta", false);
+            var configured = await ShowNgrokSetupDialogAsync();
+            if (!configured)
+            {
+                SetTunnelState("ngrok non configurato · apri Connessione MCP → Configura ngrok", false);
+                return;
+            }
+        }
+
+        await AuthenticateNgrokAsync(ngrok);
+        await StartNgrokTunnelAsync(ngrok);
+    }
+
+    private async Task<string?> PromptNgrokInstallAsync()
+    {
+        var install = await ShowDialogAsync(new ContentDialog
+        {
+            Title = "ngrok richiesto",
+            Content = "Per il link fisso l'app usa ngrok. Vuoi installarlo ora con Windows Package Manager?",
+            PrimaryButtonText = "Installa",
+            CloseButtonText = "Non ora",
+            DefaultButton = ContentDialogButton.Primary
+        });
+
+        if (install != ContentDialogResult.Primary) return null;
+
+        try
+        {
+            SetTunnelState("Installazione ngrok in corso...", false);
+            DesktopLog.Write("tunnel", "Installo ngrok con winget");
+
+            var info = new ProcessStartInfo
+            {
+                FileName = "winget",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (var arg in new[] { "install", "--id", "Ngrok.Ngrok", "-e", "--accept-package-agreements", "--accept-source-agreements", "--silent" })
+                info.ArgumentList.Add(arg);
+
+            using var proc = Process.Start(info);
+            if (proc is not null)
+            {
+                var output = await proc.StandardOutput.ReadToEndAsync();
+                await proc.WaitForExitAsync();
+                DesktopLog.Write("tunnel", $"winget terminato (codice {proc.ExitCode}): {Shorten(output, 600)}");
+            }
+
+            var ngrok = FindNgrok();
+            if (ngrok is null)
+                await ShowMessageAsync("Installazione non riuscita", "Installa ngrok da https://ngrok.com/download e poi apri Connessione MCP → Riprova.");
+            return ngrok;
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write("tunnel", ex);
+            await ShowMessageAsync("Errore installazione ngrok", ex.Message);
+            return null;
+        }
+    }
+
+    private async Task<bool> ShowNgrokSetupDialogAsync()
+    {
+        var setupDlg = new NgrokSetupDialog();
+
+        while (true)
+        {
+            var result = await ShowDialogAsync(setupDlg);
+            if (result != ContentDialogResult.Primary) return false;
+            if (!setupDlg.Validate()) continue;
+
+            _settings.NgrokAuthToken = setupDlg.AuthToken;
+            _settings.NgrokDomain = setupDlg.Domain;
+            _settings.Save();
+            return true;
+        }
+    }
+
+    private async Task AuthenticateNgrokAsync(string ngrok)
+    {
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = ngrok,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            info.ArgumentList.Add("config");
+            info.ArgumentList.Add("add-authtoken");
+            info.ArgumentList.Add(_settings.NgrokAuthToken);
+
+            using var proc = Process.Start(info);
+            if (proc is null) return;
+            var stdout = await proc.StandardOutput.ReadToEndAsync();
+            var stderr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            DesktopLog.Write("tunnel", $"ngrok config add-authtoken → codice {proc.ExitCode} {Shorten(stdout + " " + stderr, 300)}");
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write("tunnel", ex);
+        }
+    }
+
+    private async Task StartNgrokTunnelAsync(string ngrok)
+    {
+        StopProcess(_tunnelProcess);
+        _tunnelProcess = null;
+
+        // Il piano gratuito ammette una sola sessione: chiudo eventuali ngrok rimasti aperti.
+        KillProcessesByName("ngrok", "tunnel");
+        await Task.Delay(500);
+
+        var domain = _settings.NormalizedNgrokDomain;
+        lock (_tunnelOutput) _tunnelOutput.Clear();
+
+        var info = new ProcessStartInfo
+        {
+            FileName = ngrok,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        info.ArgumentList.Add("http");
+        info.ArgumentList.Add($"--url=https://{domain}");
+        info.ArgumentList.Add("--log=stdout");
+        info.ArgumentList.Add("--log-format=logfmt");
+        info.ArgumentList.Add($"127.0.0.1:{_settings.McpPort}");
+
+        DesktopLog.Write("tunnel", $"Avvio ngrok verso https://{domain} → 127.0.0.1:{_settings.McpPort}");
+
+        try
+        {
+            _tunnelProcess = new Process { StartInfo = info, EnableRaisingEvents = true };
+            _tunnelProcess.OutputDataReceived += (_, e) => Capture(_tunnelOutput, "ngrok", e.Data);
+            _tunnelProcess.ErrorDataReceived += (_, e) => Capture(_tunnelOutput, "ngrok!", e.Data);
+            var started = _tunnelProcess;
+            _tunnelProcess.Exited += (_, _) =>
+            {
+                var reason = ExplainNgrokError(LastLines(_tunnelOutput, 6));
+                DesktopLog.Write("tunnel", $"ngrok terminato (codice {SafeExitCode(started)}). {reason}");
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_closing || !ReferenceEquals(started, _tunnelProcess)) return;
+                    _lastError = reason;
+                    SetTunnelState("Tunnel chiuso: " + reason, false);
+                });
+            };
+
+            _tunnelProcess.Start();
+            _tunnelProcess.BeginOutputReadLine();
+            _tunnelProcess.BeginErrorReadLine();
+        }
+        catch (Win32Exception ex)
+        {
+            DesktopLog.Write("tunnel", ex);
+            SetTunnelState("Impossibile avviare ngrok: " + ex.Message, false);
+            return;
+        }
+
+        SetTunnelState("Connessione a ngrok...", false);
+
+        var reachable = await WaitForTunnelAsync(domain, _tunnelProcess);
+        if (_tunnelProcess.HasExited) return; // lo stato è già impostato dal gestore Exited
+
+        if (reachable)
+        {
+            SetTunnelState($"Attivo · {domain}", true);
+            DesktopLog.Write("tunnel", "Tunnel raggiungibile da Internet.");
+        }
+        else
+        {
+            SetTunnelState($"ngrok avviato ma {domain} non risponde ancora · controlla il dominio", false);
+            DesktopLog.Write("tunnel", "Tunnel avviato ma /health non raggiungibile. " + LastLines(_tunnelOutput, 6));
+        }
+    }
+
+    private async Task<bool> WaitForTunnelAsync(string domain, Process tunnel)
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+        client.DefaultRequestHeaders.Add("ngrok-skip-browser-warning", "1");
+
+        for (var i = 0; i < 30; i++)
+        {
+            await Task.Delay(700);
+            if (tunnel.HasExited) return false;
+            try
+            {
+                using var response = await client.GetAsync($"https://{domain}/health");
+                if (response.IsSuccessStatusCode) return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// winget installa ngrok in cartelle che finiscono nel PATH solo nelle sessioni successive:
+    /// lo cerco anche lì per non obbligare a riavviare il PC.
+    /// </summary>
+    private static string? FindNgrok()
+    {
+        var candidates = new List<string>();
+
+        var path = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Process) ?? string.Empty;
+        var userPath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? string.Empty;
+        var machinePath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) ?? string.Empty;
+        foreach (var dir in (path + ";" + userPath + ";" + machinePath).Split(';', StringSplitOptions.RemoveEmptyEntries))
+            candidates.Add(Path.Combine(Environment.ExpandEnvironmentVariables(dir.Trim()), "ngrok.exe"));
+
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        candidates.Add(Path.Combine(local, "Microsoft", "WinGet", "Links", "ngrok.exe"));
+        candidates.Add(Path.Combine(local, "Microsoft", "WindowsApps", "ngrok.exe"));
+        candidates.Add(Path.Combine(local, "ngrok", "ngrok.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ngrok", "ngrok.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ngrok.exe"));
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "ngrok.exe"));
+
+        var packages = Path.Combine(local, "Microsoft", "WinGet", "Packages");
+        if (Directory.Exists(packages))
+        {
+            try
+            {
+                candidates.AddRange(Directory.EnumerateDirectories(packages, "Ngrok.Ngrok*")
+                    .SelectMany(d => Directory.EnumerateFiles(d, "ngrok.exe", SearchOption.AllDirectories)));
+            }
+            catch { }
+        }
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                if (File.Exists(candidate)) return candidate;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static string ExplainNgrokError(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return "ngrok si è chiuso senza messaggi.";
+        if (output.Contains("ERR_NGROK_108")) return "c'è già un'altra sessione ngrok aperta sul tuo account (chiudila o riavvia il PC).";
+        if (output.Contains("ERR_NGROK_105") || output.Contains("ERR_NGROK_107") || output.Contains("authtoken", StringComparison.OrdinalIgnoreCase))
+            return "authtoken ngrok non valido. Apri Connessione MCP → Configura ngrok e reincollalo.";
+        if (output.Contains("ERR_NGROK_320") || output.Contains("ERR_NGROK_319") || output.Contains("ERR_NGROK_313"))
+            return "dominio non tuo o non riservato. Copia il dominio esatto da dashboard.ngrok.com/domains.";
+        if (output.Contains("ERR_NGROK_334")) return "il dominio è già in uso da un'altra sessione ngrok.";
+        if (output.Contains("unknown flag") || output.Contains("flag provided but not defined"))
+            return "versione di ngrok troppo vecchia. Aggiornala con: winget upgrade Ngrok.Ngrok";
+        return Shorten(output, 240);
+    }
+
+    // ---------------------------------------------------------------- Barra laterale
+
     private void Home_Click(object sender, RoutedEventArgs e) => InfinallWeb.Source = PortalUri;
+
+    private void Reload_Click(object sender, RoutedEventArgs e) => InfinallWeb.Reload();
 
     private async void Workspace_Click(object sender, RoutedEventArgs e)
     {
@@ -378,55 +563,7 @@ public sealed partial class MainWindow : Window
             var folder = await StorageFolder.GetFolderFromPathAsync(_settings.Workspace);
             await Windows.System.Launcher.LaunchFolderAsync(folder);
         }
-        catch (Exception ex) { await ShowMessageAsync("Workspace non disponibile", ex.Message); }
-    }
-
-    private async void McpConnection_Click(object sender, RoutedEventArgs e)
-    {
-        var content = new StackPanel { Spacing = 10, Width = 520 };
-        content.Children.Add(new TextBlock
-        {
-            Text = $"Stato: {_tunnelStatus}\nAgente locale: {_agentStatus}",
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 183, 183, 189))
-        });
-        content.Children.Add(new TextBox
-        {
-            Header = "URL MCP",
-            Text = _mcpUrl ?? "Non ancora disponibile",
-            IsReadOnly = true
-        });
-        content.Children.Add(new TextBox
-        {
-            Header = "Chiave di accesso",
-            Text = _settings.AccessToken,
-            IsReadOnly = true
-        });
-        content.Children.Add(new TextBlock
-        {
-            Text = "Non condividere la chiave: permette a Infinall di usare gli strumenti autorizzati sul PC.",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 183, 183, 189))
-        });
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = "Connessione MCP",
-            Content = content,
-            PrimaryButtonText = "Copia URL",
-            SecondaryButtonText = "Copia chiave",
-            CloseButtonText = "Chiudi",
-            IsPrimaryButtonEnabled = _mcpUrl is not null,
-            DefaultButton = ContentDialogButton.Close
-        };
-
-        var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary && _mcpUrl is not null)
-            CopyText(_mcpUrl);
-        else if (result == ContentDialogResult.Secondary)
-            CopyText(_settings.AccessToken);
+        catch (Exception ex) { await ShowMessageAsync("Cartella non disponibile", ex.Message); }
     }
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
@@ -439,7 +576,105 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { await ShowMessageAsync("Impostazioni non disponibili", ex.Message); }
     }
 
-    private void Reload_Click(object sender, RoutedEventArgs e) => InfinallWeb.Reload();
+    private async void McpConnection_Click(object sender, RoutedEventArgs e)
+    {
+        var url = McpUrl;
+        var muted = new SolidColorBrush(ColorHelper.FromArgb(255, 183, 183, 189));
+        var content = new StackPanel { Spacing = 10, Width = 520 };
+
+        content.Children.Add(new TextBlock
+        {
+            Text = $"Tunnel: {_tunnelStatus}\nAgente locale: {_agentStatus}",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = muted
+        });
+
+        if (!string.IsNullOrWhiteSpace(_lastError))
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = "Ultimo errore: " + _lastError,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 232, 93, 77))
+            });
+        }
+
+        content.Children.Add(new TextBox
+        {
+            Header = "URL MCP (fisso)",
+            Text = url ?? "Configura ngrok per ottenere l'URL fisso",
+            IsReadOnly = true
+        });
+        content.Children.Add(new TextBox
+        {
+            Header = "Chiave di accesso (fissa)",
+            Text = _settings.AccessToken,
+            IsReadOnly = true
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var retry = new Button { Content = "Riprova connessione" };
+        var configure = new Button { Content = "Configura ngrok" };
+        var openLog = new Button { Content = "Apri registro" };
+        actions.Children.Add(retry);
+        actions.Children.Add(configure);
+        actions.Children.Add(openLog);
+        content.Children.Add(actions);
+
+        content.Children.Add(new TextBlock
+        {
+            Text = "Non condividere la chiave: permette a Infinall di usare il PC.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Foreground = muted
+        });
+
+        var dialog = new ContentDialog
+        {
+            Title = "Connessione MCP",
+            Content = content,
+            PrimaryButtonText = "Copia URL",
+            SecondaryButtonText = "Copia chiave",
+            CloseButtonText = "Chiudi",
+            IsPrimaryButtonEnabled = url is not null,
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        string? followUp = null;
+        retry.Click += (_, _) => { followUp = "retry"; dialog.Hide(); };
+        configure.Click += (_, _) => { followUp = "configure"; dialog.Hide(); };
+        openLog.Click += (_, _) => { followUp = "log"; dialog.Hide(); };
+
+        var result = await ShowDialogAsync(dialog);
+        if (result == ContentDialogResult.Primary && url is not null) CopyText(url);
+        else if (result == ContentDialogResult.Secondary) CopyText(_settings.AccessToken);
+
+        switch (followUp)
+        {
+            case "retry":
+                _ = StartServicesAsync();
+                break;
+            case "configure":
+                if (await ShowNgrokSetupDialogAsync()) _ = StartServicesAsync();
+                break;
+            case "log":
+                OpenLog();
+                break;
+        }
+    }
+
+    private static void OpenLog()
+    {
+        try
+        {
+            if (!File.Exists(DesktopLog.Path)) DesktopLog.Write("app", "Registro creato.");
+            Process.Start(new ProcessStartInfo { FileName = "notepad.exe", Arguments = $"\"{DesktopLog.Path}\"", UseShellExecute = true });
+        }
+        catch (Exception ex) { DesktopLog.Write("app", ex); }
+    }
+
+    // ---------------------------------------------------------------- Navigazione bloccata
 
     private void InfinallWeb_NavigationStarting(WebView2 sender, CoreWebView2NavigationStartingEventArgs args)
     {
@@ -455,15 +690,115 @@ public sealed partial class MainWindow : Window
                 uri.Host.EndsWith(".app.infinall.ai", StringComparison.OrdinalIgnoreCase));
     }
 
-    private void SetAgentState(string message, bool healthy) => _agentStatus = message;
+    private static void ConfigureBrowser(CoreWebView2 webView)
+    {
+        webView.Settings.AreDevToolsEnabled = false;
+        webView.Settings.AreDefaultContextMenusEnabled = false;
+        webView.Settings.IsStatusBarEnabled = false;
+    }
+
+    private static bool IsWebView2RuntimeUnavailable(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            const int ClassNotRegistered = unchecked((int)0x80040154);
+            if (current.HResult == ClassNotRegistered) return true;
+            if (current.Message.Contains("WebView2", StringComparison.OrdinalIgnoreCase) &&
+                (current.Message.Contains("runtime", StringComparison.OrdinalIgnoreCase) ||
+                 current.Message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
+                 current.Message.Contains("non trovato", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- Stato e utilità
+
+    private void SetAgentState(string message)
+    {
+        _agentStatus = message;
+        DesktopLog.Write("stato", "Agente: " + message);
+    }
 
     private void SetTunnelState(string message, bool connected)
     {
         _tunnelStatus = message;
-        _mcpConnected = connected;
+        DesktopLog.Write("stato", "Tunnel: " + message);
         McpStatusDot.Fill = new SolidColorBrush(connected
             ? ColorHelper.FromArgb(255, 76, 195, 138)
             : ColorHelper.FromArgb(255, 232, 93, 77));
+    }
+
+    private void Fail(string scope, string title, string detail)
+    {
+        _lastError = detail;
+        DesktopLog.Write(scope, $"{title}: {detail}");
+        _ = ShowMessageAsync(title, detail + "\n\nDettagli completi: Connessione MCP → Apri registro.");
+    }
+
+    private void Capture(Queue<string> buffer, string scope, string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        lock (buffer)
+        {
+            buffer.Enqueue(line);
+            while (buffer.Count > 40) buffer.Dequeue();
+        }
+        DesktopLog.Write(scope, line);
+    }
+
+    private static string LastLines(Queue<string> buffer, int count)
+    {
+        lock (buffer)
+        {
+            return string.Join(" | ", buffer.Skip(Math.Max(0, buffer.Count - count)));
+        }
+    }
+
+    private static string Shorten(string text, int max)
+    {
+        text = (text ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+        return text.Length <= max ? text : text[..max] + "…";
+    }
+
+    private static string SafeExitCode(Process? process)
+    {
+        try { return process is { HasExited: true } ? process.ExitCode.ToString() : "?"; }
+        catch { return "?"; }
+    }
+
+    private static bool IsPortFree(int port)
+    {
+        try
+        {
+            var listener = new TcpListener(System.Net.IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (SocketException) { return false; }
+    }
+
+    private static void KillProcessesByName(string name, string scope)
+    {
+        foreach (var process in Process.GetProcessesByName(name))
+        {
+            try
+            {
+                if (process.Id == Environment.ProcessId) continue;
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(3000);
+                DesktopLog.Write(scope, $"Chiuso processo rimasto aperto: {name} (PID {process.Id}).");
+            }
+            catch (Exception ex)
+            {
+                DesktopLog.Write(scope, $"Impossibile chiudere {name} (PID {process.Id}): {ex.Message}");
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
     }
 
     private static void CopyText(string text)
@@ -474,21 +809,41 @@ public sealed partial class MainWindow : Window
         Clipboard.Flush();
     }
 
+    /// <summary>WinUI permette una sola finestra di dialogo alla volta: le metto in coda.</summary>
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        await _dialogGate.WaitAsync();
+        try
+        {
+            if (_closing) return ContentDialogResult.None;
+            dialog.XamlRoot = RootGrid.XamlRoot;
+            return await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write("dialog", ex);
+            return ContentDialogResult.None;
+        }
+        finally
+        {
+            _dialogGate.Release();
+        }
+    }
+
     private async Task ShowMessageAsync(string title, string message)
     {
-        var dialog = new ContentDialog
+        await ShowDialogAsync(new ContentDialog
         {
-            XamlRoot = RootGrid.XamlRoot,
             Title = title,
-            Content = message,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
             CloseButtonText = "OK"
-        };
-        await dialog.ShowAsync();
+        });
     }
 
     private void Window_Closed(object sender, WindowEventArgs args)
     {
         _closing = true;
+        DesktopLog.Write("app", "Chiusura app: fermo tunnel e agente.");
         StopProcess(_tunnelProcess);
         StopProcess(_agentProcess);
         _http.Dispose();
