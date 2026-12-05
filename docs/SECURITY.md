@@ -15,8 +15,8 @@ Un middleware blocca `/panel/*` sulla porta MCP e blocca `/mcp` sulla porta del 
 
 - Token Bearer obbligatorio su `/mcp`.
 - Il server rifiuta l'avvio operativo se il token e' `CHANGE_ME` o piu' corto di 24 caratteri.
-- Confronto a tempo costante per evitare attacchi di timing.
-- Il token vive in `appsettings.Local.json`, escluso da Git.
+- Confronto a tempo costante per ridurre gli attacchi di timing.
+- Il token e' generato dall'app e salvato in `%LOCALAPPDATA%\InfinallWindowsAgent\desktop-settings.json`.
 
 ## Confini del filesystem
 
@@ -28,8 +28,8 @@ Un middleware blocca `/panel/*` sulla porta MCP e blocca `/mcp` sulla porta del 
 
 - Solo gli eseguibili in `AllowedExecutables`.
 - Nessuna shell: gli argomenti passano da `ArgumentList`, quindi non c'e' interpretazione di `&&`, `|` o `>`.
-- Timeout configurabile, output troncato, processo terminato con l'intero albero figli in caso di timeout.
-- Nessuna elevazione: l'agente va eseguito come utente normale.
+- Timeout configurabile, output troncato e processo terminato con l'intero albero figli in caso di timeout.
+- Nessuna elevazione: l'agente viene eseguito come utente normale.
 
 ## Approvazioni
 
@@ -43,9 +43,13 @@ Senza risposta entro `ApprovalTimeoutSeconds` la richiesta viene rifiutata.
 
 Il pulsante **Blocca tutto** rifiuta ogni richiesta in coda e blocca le successive finche' non lo sblocchi. **Termina processi** chiude tutto cio' che l'agente ha avviato.
 
+## Distribuzione
+
+Il pacchetto WinUI 3 e il server MCP vengono pubblicati self-contained. L'utente avvia `Infinall.WindowsAgent.Desktop.exe`, che avvia il server figlio con token e percorsi passati tramite variabili d'ambiente. L'archivio generato da GitHub Actions non e' ancora firmato digitalmente, quindi SmartScreen puo' mostrare un avviso.
+
 ## Cosa resta da fare
 
-- Firma e installer dell'app.
+- Firma digitale dell'EXE e installer MSIX/MSI.
 - Notifiche di sistema per le approvazioni.
 - Persistenza del registro su file con rotazione.
 - Tunnel con nome stabile invece di un URL temporaneo.

@@ -1,55 +1,76 @@
 # Infinall Windows Agent
 
-Server MCP locale per Windows 11 che permette a Infinall Chat di lavorare davvero sul PC: creare progetti, compilarli, leggere gli errori, avviare processi e aprire l'app sul desktop, sempre dentro un workspace controllato e con approvazione dell'utente.
+App **WinUI 3 per Windows 11** che integra Infinall Chat e permette alla chat, tramite MCP, di creare file, compilare progetti, leggere errori e avviare applicazioni nel workspace locale. Le operazioni sensibili richiedono conferma nel pannello dell'app.
 
-> Stato: prototipo funzionante. Il pannello di controllo e' una pagina locale servita dall'agente; l'app WinUI con WebView2 e' il passo successivo.
+## Scaricare l'app gia compilata
+
+Non serve compilare nulla sul PC.
+
+1. Apri la pagina **Actions** del repository.
+2. Apri l'ultima esecuzione verde di **Build Windows EXE** sul branch `feature/desktop-control-center`.
+3. In **Artifacts**, scarica `InfinallWindowsAgent-win-x64-exe`.
+4. Estrai completamente lo ZIP, per esempio in `C:\InfinallWindowsAgent`.
+5. Avvia `Infinall.WindowsAgent.Desktop.exe`.
+
+> Non avviare l'EXE direttamente dentro lo ZIP e non separarlo dalla cartella `agent`. Il pacchetto e' self-contained: non richiede .NET 8 installato.
+
+Link diretto alle Actions:
+
+https://github.com/Fraaancy/infinall-windows-agent/actions
+
+## Primo avvio
+
+L'app genera automaticamente:
+
+- un token MCP casuale;
+- il workspace `C:\InfinallWorkspace`;
+- la configurazione in `%LOCALAPPDATA%\InfinallWindowsAgent`;
+- il server MCP locale sulle porte 4876 e 4877.
+
+Per creare l'URL HTTPS serve `cloudflared`. Va installato una sola volta:
+
+```powershell
+winget install --id Cloudflare.cloudflared -e
+```
+
+Dopo l'installazione riapri l'app e:
+
+1. premi **Avvia tunnel**;
+2. attendi `Tunnel attivo`;
+3. premi **Copia URL MCP**;
+4. premi **Copia token**;
+5. nelle impostazioni MCP di Infinall crea il connettore:
+   - **Name:** `Windows 11 Agent`
+   - **MCP server URL:** URL copiato, gia completo di `/mcp`
+   - **Access token:** token copiato.
+
+La selezione del modello resta quella di Infinall Chat dentro l'app.
+
+## Interfaccia Windows 11
+
+La shell desktop usa WinUI 3 e Windows App SDK, con:
+
+- materiale Mica e controlli Fluent;
+- Infinall Chat incorporato con WebView2;
+- pannello locale per approvare o rifiutare azioni;
+- stato dell'agente e del tunnel;
+- copia rapida di URL MCP e token;
+- arresto automatico dell'agente e del tunnel quando chiudi l'app.
 
 ## Architettura
 
 ```text
-Infinall Chat  ->  URL HTTPS del tunnel  ->  agente locale (porta 4876)  ->  workspace, compilatori, processi
-                                            pannello di controllo (porta 4877, solo locale)
+App WinUI 3
+├─ Infinall.ai in WebView2
+├─ pannello approvazioni locale
+├─ server MCP locale avviato automaticamente
+└─ cloudflared opzionale per URL HTTPS
+
+Infinall Chat -> URL HTTPS -> agente locale:4876 -> C:\InfinallWorkspace
+                                  pannello:4877, solo localhost
 ```
 
-La porta 4876 espone solo `/mcp` e `/health`. Il pannello sulla 4877 non viene mai pubblicato dal tunnel.
-
-## Requisiti
-
-- Windows 11
-- .NET 8 SDK
-- `cloudflared` per il tunnel: `winget install --id Cloudflare.cloudflared`
-
-## Installazione in quattro passi
-
-```powershell
-git clone https://github.com/Fraaancy/infinall-windows-agent.git
-cd infinall-windows-agent
-git checkout feature/desktop-control-center
-
-.\scripts\setup.ps1          # crea workspace, token e appsettings.Local.json
-.\scripts\run-agent.ps1      # avvia l'agente e apre il pannello
-.\scripts\start-tunnel.ps1   # pubblica solo la porta MCP via HTTPS
-```
-
-Poi, in Infinall, aggiungi il connettore MCP:
-
-- **Name:** `Windows 11 Agent`
-- **MCP server URL:** l'URL del tunnel seguito da `/mcp`
-- **Access token:** il token stampato da `setup.ps1`
-
-## Verifica rapida
-
-```powershell
-# L'agente risponde
-Invoke-RestMethod http://127.0.0.1:4876/health
-
-# Il token funziona ed elenca gli strumenti
-$token = (Get-Content .\src\Infinall.WindowsAgent\appsettings.Local.json -Raw | ConvertFrom-Json).Agent.AccessToken
-Invoke-RestMethod -Uri http://127.0.0.1:4876/mcp -Method Post `
-  -Headers @{ Authorization = "Bearer $token" } `
-  -ContentType 'application/json' `
-  -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
+La porta 4876 espone solo `/mcp` e `/health`. Il pannello sulla 4877 non viene pubblicato dal tunnel.
 
 ## Strumenti MCP
 
@@ -62,29 +83,43 @@ Invoke-RestMethod -Uri http://127.0.0.1:4876/mcp -Method Post `
 | `write_file` | Crea o sovrascrive un file | Si |
 | `delete_path` | Elimina file o cartella | Si |
 | `run_command` | Esegue un comando e restituisce i log | Si |
-| `launch_process` | Avvia senza attendere, per i dev server | Si |
+| `launch_process` | Avvia un processo senza attenderlo | Si |
 | `open_path` | Apre file, exe o cartella sul desktop | Si |
-| `list_processes` | Processi avviati dall'agente | No |
+| `list_processes` | Elenca processi avviati dall'agente | No |
 | `stop_process` | Termina un processo dell'agente | No |
 
-## Pannello di controllo
+## Compilazione manuale
 
-Su `http://127.0.0.1:4877/` trovi approvazioni in attesa con il dettaglio del comando, processi attivi con arresto singolo, registro delle ultime operazioni, pulsante **Blocca tutto** e **Termina processi**.
+Serve Windows 11 con .NET 8 SDK:
 
-## Esempio d'uso
+```powershell
+git clone https://github.com/Fraaancy/infinall-windows-agent.git
+cd infinall-windows-agent
+git checkout feature/desktop-control-center
+.\scripts\publish-windows.ps1 -Runtime win-x64
+```
 
-1. In chat: "crea una console app in C# nel workspace, compilala e aprila".
-2. L'agente chiede conferma per ogni scrittura e per ogni comando.
-3. Approvi dal pannello; `dotnet build` viene eseguito e i log tornano in chat.
-4. Approvi `open_path` e l'app si apre sul tuo desktop.
+Output:
+
+```text
+artifacts\InfinallWindowsAgent\Infinall.WindowsAgent.Desktop.exe
+artifacts\InfinallWindowsAgent-win-x64.zip
+```
 
 ## Sicurezza
 
-Regole complete in [docs/SECURITY.md](docs/SECURITY.md). In breve: token casuale, workspace isolato, allowlist di eseguibili, nessuna shell, nessuna elevazione, approvazione per ogni scrittura o esecuzione, interruttore di blocco immediato.
+Le regole complete sono in [docs/SECURITY.md](docs/SECURITY.md). In breve:
+
+- token Bearer casuale;
+- operazioni limitate al workspace;
+- comandi limitati da allowlist e avviati senza shell;
+- approvazione locale per scrittura, cancellazione, compilazione e avvio;
+- pannello accessibile solo da localhost;
+- nessuna elevazione amministrativa automatica.
 
 ## Limiti attuali
 
-- Interfaccia web locale, non ancora app WinUI con WebView2.
-- Il tunnel rapido genera un URL temporaneo: dopo un riavvio va aggiornato in Infinall.
-- Il registro vive in memoria e si azzera al riavvio.
-- `run_command` accetta solo gli eseguibili dell'allowlist.
+- il tunnel rapido crea un URL temporaneo, quindi dopo un nuovo tunnel va aggiornato il connettore MCP;
+- `cloudflared` va installato separatamente una sola volta;
+- il registro operativo si azzera quando l'agente viene chiuso;
+- il pacchetto non e' ancora firmato: Windows SmartScreen puo' mostrare un avviso alla prima apertura.
