@@ -1,0 +1,32 @@
+name: Build
+
+on:
+  push:
+    branches: [main, develop, "feature/**"]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Restore
+        run: dotnet restore .\Infinall.WindowsAgent.sln
+      - name: Build
+        run: dotnet build .\Infinall.WindowsAgent.sln -c Release --no-restore
+      - name: Publish portable package
+        shell: pwsh
+        run: .\scripts\publish-windows.ps1 -Runtime win-x64
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: InfinallWindowsAgent-win-x64
+          path: artifacts/InfinallWindowsAgent-win-x64.zip
+          if-no-files-found: error

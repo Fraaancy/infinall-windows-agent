@@ -57,7 +57,7 @@ public sealed class ApprovalService
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(_options.ApprovalTimeoutSeconds));
-            await using var registration = timeout.Token.Register(() => completion.TrySetResult(false));
+            using var registration = timeout.Token.Register(() => completion.TrySetResult(false));
             approved = await completion.Task.ConfigureAwait(false);
         }
         finally
