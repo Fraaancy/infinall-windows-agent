@@ -16,7 +16,6 @@ $desktopOut = Join-Path $artifacts "InfinallWindowsAgent"
 $agentOut = Join-Path $desktopOut "agent"
 
 & (Join-Path $PSScriptRoot "prepare-assets.ps1")
-if ($LASTEXITCODE -ne 0) { throw "Preparazione degli asset non riuscita." }
 
 if (Test-Path $desktopOut) { Remove-Item $desktopOut -Recurse -Force }
 New-Item -ItemType Directory -Path $agentOut -Force | Out-Null
