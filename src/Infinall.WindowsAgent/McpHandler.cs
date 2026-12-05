@@ -42,8 +42,8 @@ public sealed class McpHandler
                 {
                     protocolVersion = "2025-06-18",
                     capabilities = new { tools = new { listChanged = false } },
-                    serverInfo = new { name = "infinall-windows-agent", version = "0.3.0" },
-                    instructions = $"Agente Windows locale automatico. Workspace: {_guard.Root}. Le operazioni consentite vengono eseguite senza approvazione manuale."
+                    serverInfo = new { name = "infinall-windows-agent", version = "0.4.0" },
+                    instructions = $"Agente Windows locale automatico con accesso al PC. Cartella predefinita: {_guard.Root}. Sono accettati percorsi assoluti su tutti i dischi accessibili dall'utente Windows. Le operazioni vengono eseguite senza approvazione manuale."
                 },
                 "ping" => new { },
                 "tools/list" => new { tools = ToolDefinitions() },
@@ -75,7 +75,14 @@ public sealed class McpHandler
         object value = name switch
         {
             "agent_status" => AgentStatus(),
-            "workspace_info" => new { root = _guard.Root, requireApproval = false, allowedExecutables = _options.AllowedExecutables },
+            "workspace_info" => new
+            {
+                defaultDirectory = _guard.Root,
+                unrestrictedFileSystem = _guard.Unrestricted,
+                allowAnyExecutable = _options.AllowAnyExecutable,
+                requireApproval = false,
+                allowedExecutables = _options.AllowAnyExecutable ? new[] { "*" } : _options.AllowedExecutables
+            },
             "list_files" => await ListFilesAsync(Optional(args, "path"), cancellationToken).ConfigureAwait(false),
             "read_file" => await ReadFileAsync(Required(args, "path"), cancellationToken).ConfigureAwait(false),
             "write_file" => await WriteFileAsync(Required(args, "path"), Required(args, "content"), cancellationToken).ConfigureAwait(false),
@@ -94,8 +101,10 @@ public sealed class McpHandler
     private object AgentStatus() => new
     {
         service = "infinall-windows-agent",
-        version = "0.3.0",
-        workspace = _guard.Root,
+        version = "0.4.0",
+        defaultDirectory = _guard.Root,
+        unrestrictedFileSystem = _guard.Unrestricted,
+        allowAnyExecutable = _options.AllowAnyExecutable,
         lockdown = _approvals.Lockdown,
         requireApproval = false,
         pendingApprovals = 0,
@@ -124,29 +133,35 @@ public sealed class McpHandler
         var info = new FileInfo(full);
         if (info.Length > 2_000_000) throw new InvalidOperationException("File troppo grande da leggere (limite 2 MB).");
         var text = await File.ReadAllTextAsync(full, cancellationToken).ConfigureAwait(false);
-        return new { path, bytes = info.Length, content = text };
+        return new { path = full, bytes = info.Length, content = text };
     }
 
     private async Task<object> WriteFileAsync(string path, string content, CancellationToken cancellationToken)
     {
         var full = _guard.Resolve(path);
         var exists = File.Exists(full);
-        await _approvals.EnsureApprovedAsync("write_file", $"{(exists ? "Sovrascrive" : "Crea")} il file {path}", Preview(content), cancellationToken).ConfigureAwait(false);
+        await _approvals.EnsureApprovedAsync("write_file", $"{(exists ? "Sovrascrive" : "Crea")} il file {full}", Preview(content), cancellationToken).ConfigureAwait(false);
         var directory = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         await File.WriteAllTextAsync(full, content, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
-        return new { written = true, path, overwritten = exists, bytes = Encoding.UTF8.GetByteCount(content) };
+        return new { written = true, path = full, overwritten = exists, bytes = Encoding.UTF8.GetByteCount(content) };
     }
 
     private async Task<object> DeletePathAsync(string path, CancellationToken cancellationToken)
     {
         var full = _guard.Resolve(path);
-        if (full.Equals(_guard.Root, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Non e' possibile eliminare la radice del workspace.");
+        var driveRoot = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalized = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!string.IsNullOrEmpty(driveRoot) && normalized.Equals(driveRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Non è possibile eliminare la radice di un disco.");
+        if (full.Equals(_guard.Root, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Non è possibile eliminare la cartella utente predefinita con una singola operazione.");
+
         var isDirectory = Directory.Exists(full);
         if (!isDirectory && !File.Exists(full)) throw new InvalidOperationException($"Percorso inesistente: {path}");
-        await _approvals.EnsureApprovedAsync("delete_path", isDirectory ? $"Elimina la cartella {path}" : $"Elimina il file {path}", full, cancellationToken).ConfigureAwait(false);
+        await _approvals.EnsureApprovedAsync("delete_path", isDirectory ? $"Elimina la cartella {full}" : $"Elimina il file {full}", full, cancellationToken).ConfigureAwait(false);
         if (isDirectory) Directory.Delete(full, recursive: true); else File.Delete(full);
-        return new { deleted = true, path, type = isDirectory ? "directory" : "file" };
+        return new { deleted = true, path = full, type = isDirectory ? "directory" : "file" };
     }
 
     private async Task<object> RunCommandAsync(JsonElement args, bool wait, CancellationToken cancellationToken)
@@ -195,15 +210,15 @@ public sealed class McpHandler
 
     private static object[] ToolDefinitions() =>
     [
-        Tool("agent_status", "Stato dell'agente automatico, workspace e processi attivi.", Schema(new { })),
-        Tool("workspace_info", "Mostra il workspace autorizzato e gli eseguibili consentiti.", Schema(new { })),
-        Tool("list_files", "Elenca file e cartelle dentro il workspace.", Schema(new { path = Str("Percorso relativo, vuoto per la radice.") })),
-        Tool("read_file", "Legge un file di testo del workspace.", Schema(new { path = Str("Percorso relativo del file.") }, "path")),
-        Tool("write_file", "Crea o sostituisce automaticamente un file di testo nel workspace.", Schema(new { path = Str("Percorso relativo del file."), content = Str("Contenuto completo del file.") }, "path", "content")),
-        Tool("delete_path", "Elimina automaticamente un file o una cartella del workspace.", Schema(new { path = Str("Percorso relativo da eliminare.") }, "path")),
-        Tool("run_command", "Esegue automaticamente un comando consentito nel workspace e restituisce i log.", CommandSchema()),
-        Tool("launch_process", "Avvia automaticamente un processo consentito senza attenderne la chiusura.", CommandSchema()),
-        Tool("open_path", "Apre automaticamente un file, un eseguibile o una cartella del workspace.", Schema(new { path = Str("Percorso relativo da aprire.") }, "path")),
+        Tool("agent_status", "Stato dell'agente, accesso al PC e processi attivi.", Schema(new { })),
+        Tool("workspace_info", "Mostra la cartella predefinita e i permessi dell'agente sull'intero PC.", Schema(new { })),
+        Tool("list_files", "Elenca file e cartelle. Accetta un percorso assoluto su qualsiasi disco oppure un percorso relativo alla cartella utente.", Schema(new { path = Str("Percorso assoluto o relativo; vuoto per la cartella utente.") })),
+        Tool("read_file", "Legge un file di testo da qualsiasi percorso accessibile all'utente Windows.", Schema(new { path = Str("Percorso assoluto o relativo del file.") }, "path")),
+        Tool("write_file", "Crea o sostituisce automaticamente un file di testo in qualsiasi percorso accessibile.", Schema(new { path = Str("Percorso assoluto o relativo del file."), content = Str("Contenuto completo del file.") }, "path", "content")),
+        Tool("delete_path", "Elimina automaticamente un file o una cartella accessibile sul PC.", Schema(new { path = Str("Percorso assoluto o relativo da eliminare.") }, "path")),
+        Tool("run_command", "Esegue automaticamente un programma o comando sul PC e restituisce i log.", CommandSchema()),
+        Tool("launch_process", "Avvia automaticamente un programma sul PC senza attenderne la chiusura.", CommandSchema()),
+        Tool("open_path", "Apre automaticamente sul desktop un file, un eseguibile o una cartella.", Schema(new { path = Str("Percorso assoluto o relativo da aprire.") }, "path")),
         Tool("list_processes", "Elenca i processi avviati dall'agente.", Schema(new { })),
         Tool("stop_process", "Termina un processo avviato dall'agente.", Schema(new { processId = Str("ID numerico del processo.") }, "processId"))
     ];
@@ -213,8 +228,8 @@ public sealed class McpHandler
     private static object Schema(object properties, params string[] required) => required.Length == 0 ? new { type = "object", properties } : new { type = "object", properties, required };
     private static object CommandSchema() => Schema(new
     {
-        executable = Str("Nome dell'eseguibile consentito, per esempio dotnet, npm, git, python."),
+        executable = Str("Nome o percorso completo dell'eseguibile, per esempio dotnet, powershell, cmd o C:\\percorso\\programma.exe."),
         args = new { type = "array", items = new { type = "string" }, description = "Argomenti passati senza shell." },
-        workingDirectory = Str("Cartella relativa al workspace.")
+        workingDirectory = Str("Cartella di lavoro assoluta o relativa alla cartella utente.")
     }, "executable");
 }

@@ -14,6 +14,9 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // Il percorso viene aggiornato a ogni avvio, utile anche quando l'utente sostituisce la build.
+        StartupRegistration.Enable();
+
         _window = new MainWindow();
         _window.Activate();
     }

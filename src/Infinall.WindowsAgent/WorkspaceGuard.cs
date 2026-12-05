@@ -2,52 +2,52 @@ using Microsoft.Extensions.Options;
 
 namespace Infinall.WindowsAgent;
 
-/// <summary>Impedisce qualsiasi accesso fuori dalla cartella di lavoro autorizzata.</summary>
+/// <summary>
+/// Risolve i percorsi usati dagli strumenti MCP. In modalità unrestricted accetta percorsi assoluti
+/// su tutti i dischi e usa la cartella dell'utente solo come base per i percorsi relativi.
+/// </summary>
 public sealed class WorkspaceGuard
 {
-    private static readonly string[] BlockedSegments =
-    [
-        "windows", "system32", "appdata", "programdata", "program files", "program files (x86)", ".ssh", ".aws", ".gnupg"
-    ];
-
+    private readonly bool _unrestricted;
     private readonly string _root;
 
     public WorkspaceGuard(IOptions<AgentOptions> options)
     {
-        _root = Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.Value.Workspace));
+        _unrestricted = options.Value.UnrestrictedFileSystem;
+        var configured = string.IsNullOrWhiteSpace(options.Value.Workspace)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            : Environment.ExpandEnvironmentVariables(options.Value.Workspace);
 
-        foreach (var blocked in BlockedSegments)
-        {
-            var needle = Path.DirectorySeparatorChar + blocked + Path.DirectorySeparatorChar;
-            var candidate = _root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (candidate.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Workspace non ammesso perche' contiene una cartella di sistema: {blocked}");
-        }
-
-        if (Path.GetPathRoot(_root)?.Equals(_root, StringComparison.OrdinalIgnoreCase) == true)
-            throw new InvalidOperationException("Il workspace non puo' essere la radice di un disco.");
-
+        _root = Path.GetFullPath(configured);
         Directory.CreateDirectory(_root);
     }
 
+    /// <summary>Cartella predefinita per i percorsi relativi.</summary>
     public string Root => _root;
 
-    public string Resolve(string? relativePath)
+    public bool Unrestricted => _unrestricted;
+
+    public string Resolve(string? path)
     {
-        relativePath ??= string.Empty;
+        path = Environment.ExpandEnvironmentVariables(path ?? string.Empty);
 
-        if (Path.IsPathRooted(relativePath))
-            throw new InvalidOperationException("Sono ammessi solo percorsi relativi al workspace.");
+        var full = Path.GetFullPath(Path.IsPathRooted(path)
+            ? path
+            : Path.Combine(_root, path));
 
-        var full = Path.GetFullPath(Path.Combine(_root, relativePath));
-        var prefix = _root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-
-        if (!full.Equals(_root, StringComparison.OrdinalIgnoreCase) &&
-            !full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Il percorso esce dal workspace autorizzato.");
+        if (!_unrestricted)
+        {
+            var prefix = _root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!full.Equals(_root, StringComparison.OrdinalIgnoreCase) &&
+                !full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Il percorso esce dalla cartella autorizzata.");
+        }
 
         return full;
     }
 
-    public string Relative(string fullPath) => Path.GetRelativePath(_root, fullPath);
+    /// <summary>Restituisce percorsi assoluti in modalità unrestricted, relativi nella modalità limitata.</summary>
+    public string Relative(string fullPath) => _unrestricted
+        ? Path.GetFullPath(fullPath)
+        : Path.GetRelativePath(_root, fullPath);
 }

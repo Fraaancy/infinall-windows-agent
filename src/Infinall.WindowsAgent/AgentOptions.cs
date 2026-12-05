@@ -2,7 +2,8 @@ namespace Infinall.WindowsAgent;
 
 public sealed class AgentOptions
 {
-    public string Workspace { get; set; } = @"C:\InfinallWorkspace";
+    /// <summary>Cartella predefinita per i percorsi relativi. Non limita l'accesso quando UnrestrictedFileSystem è true.</summary>
+    public string Workspace { get; set; } = "%USERPROFILE%";
     public string AccessToken { get; set; } = "CHANGE_ME";
 
     /// <summary>Porta esposta tramite il tunnel HTTPS. Serve solo /mcp e /health.</summary>
@@ -14,6 +15,12 @@ public sealed class AgentOptions
     public int CommandTimeoutSeconds { get; set; } = 300;
     public int MaxOutputCharacters { get; set; } = 100_000;
 
+    /// <summary>Consente percorsi assoluti su tutti i dischi accessibili dall'utente Windows.</summary>
+    public bool UnrestrictedFileSystem { get; set; } = true;
+
+    /// <summary>Consente di eseguire qualsiasi programma accessibile all'utente Windows.</summary>
+    public bool AllowAnyExecutable { get; set; } = true;
+
     /// <summary>L'app desktop forza false: le richieste MCP vengono eseguite automaticamente.</summary>
     public bool RequireApproval { get; set; } = false;
 
@@ -23,8 +30,10 @@ public sealed class AgentOptions
         "run_command", "launch_process", "open_path", "list_processes", "stop_process"
     ];
 
+    /// <summary>Usata solo se AllowAnyExecutable è false.</summary>
     public string[] AllowedExecutables { get; set; } =
     [
-        "dotnet", "git", "node", "npm", "npx", "python", "py", "pwsh", "powershell", "msbuild"
+        "dotnet", "git", "node", "npm", "npx", "python", "py", "pwsh", "powershell", "msbuild",
+        "cmd", "winget", "where", "explorer", "code", "java", "javac", "gradle", "mvn", "cargo", "rustc"
     ];
 }

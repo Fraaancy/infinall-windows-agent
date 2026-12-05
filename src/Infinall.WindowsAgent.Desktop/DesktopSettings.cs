@@ -9,12 +9,13 @@ internal sealed class DesktopSettings
 {
     public const string InfinallAppUrl = "https://app.infinall.ai";
 
-    public string Workspace { get; set; } = @"C:\InfinallWorkspace";
+    /// <summary>Cartella predefinita per i percorsi relativi; l'agente può comunque usare percorsi assoluti in tutto il PC.</summary>
+    public string Workspace { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public string AccessToken { get; set; } = string.Empty;
     public int McpPort { get; set; } = 4876;
     public int PanelPort { get; set; } = 4877;
 
-    // ngrok — link fisso
+    // ngrok: dominio e credenziali persistono anche dopo spegnimento e riavvio del PC.
     public string NgrokAuthToken { get; set; } = string.Empty;
     public string NgrokDomain { get; set; } = string.Empty;
 
@@ -41,18 +42,20 @@ internal sealed class DesktopSettings
             }
             catch (JsonException)
             {
-                // Una configurazione corrotta viene rigenerata con valori sicuri.
+                // Una configurazione corrotta viene rigenerata.
             }
         }
 
         settings ??= new DesktopSettings();
 
-        // Il token MCP è fisso: si genera una sola volta e non cambia più.
+        // Il token MCP è fisso: si genera una sola volta e resta uguale dopo riavvii e spegnimenti.
         if (string.IsNullOrWhiteSpace(settings.AccessToken) || settings.AccessToken.Length < 32)
             settings.AccessToken = GenerateToken();
 
-        if (string.IsNullOrWhiteSpace(settings.Workspace))
-            settings.Workspace = @"C:\InfinallWorkspace";
+        var legacyWorkspace = @"C:\InfinallWorkspace";
+        if (string.IsNullOrWhiteSpace(settings.Workspace) ||
+            settings.Workspace.Equals(legacyWorkspace, StringComparison.OrdinalIgnoreCase))
+            settings.Workspace = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         Directory.CreateDirectory(settings.Workspace);
         settings.Save();

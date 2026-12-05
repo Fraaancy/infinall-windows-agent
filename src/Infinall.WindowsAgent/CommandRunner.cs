@@ -18,10 +18,16 @@ public sealed class CommandRunner
 
     public void EnsureAllowed(string executable)
     {
-        var name = Path.GetFileNameWithoutExtension(executable);
-        if (string.IsNullOrWhiteSpace(name) || executable.Contains(Path.DirectorySeparatorChar) || executable.Contains(Path.AltDirectorySeparatorChar))
+        if (string.IsNullOrWhiteSpace(executable))
+            throw new InvalidOperationException("Il nome dell'eseguibile è obbligatorio.");
+
+        if (_options.AllowAnyExecutable)
+            return;
+
+        if (executable.Contains(Path.DirectorySeparatorChar) || executable.Contains(Path.AltDirectorySeparatorChar))
             throw new InvalidOperationException("Indica solo il nome dell'eseguibile, non un percorso.");
 
+        var name = Path.GetFileNameWithoutExtension(executable);
         if (!_options.AllowedExecutables.Contains(name, StringComparer.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Eseguibile non consentito: {executable}. Aggiungilo ad AllowedExecutables se lo ritieni sicuro.");
     }
@@ -35,7 +41,7 @@ public sealed class CommandRunner
 
         var startInfo = new ProcessStartInfo
         {
-            FileName = executable,
+            FileName = Environment.ExpandEnvironmentVariables(executable),
             WorkingDirectory = cwd,
             UseShellExecute = false,
             RedirectStandardOutput = wait,
@@ -82,11 +88,11 @@ public sealed class CommandRunner
         };
     }
 
-    public object OpenPath(string relativePath)
+    public object OpenPath(string path)
     {
-        var full = _guard.Resolve(relativePath);
+        var full = _guard.Resolve(path);
         if (!File.Exists(full) && !Directory.Exists(full))
-            throw new InvalidOperationException($"Percorso inesistente nel workspace: {relativePath}");
+            throw new InvalidOperationException($"Percorso inesistente: {path}");
 
         var startInfo = new ProcessStartInfo
         {
@@ -98,7 +104,7 @@ public sealed class CommandRunner
         var process = Process.Start(startInfo);
         if (process is not null) _registry.Track(process);
 
-        return new { opened = true, path = relativePath, processId = process?.Id };
+        return new { opened = true, path = full, processId = process?.Id };
     }
 
     private string Limit(string value) => value.Length <= _options.MaxOutputCharacters
