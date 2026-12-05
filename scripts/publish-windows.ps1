@@ -13,17 +13,19 @@ $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $artifacts = Join-Path $root "artifacts"
 $desktopOut = Join-Path $artifacts "InfinallWindowsAgent"
-$agentOut = Join-Path $desktopOut "agent"
+$agentStage = Join-Path $artifacts "agent-stage"
 
 & (Join-Path $PSScriptRoot "prepare-assets.ps1")
 
-if (Test-Path $desktopOut) { Remove-Item $desktopOut -Recurse -Force }
-New-Item -ItemType Directory -Path $agentOut -Force | Out-Null
+foreach ($dir in @($desktopOut, $agentStage)) {
+    if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+}
+New-Item -ItemType Directory -Path $agentStage -Force | Out-Null
 $selfContainedValue = if ($SelfContained) { "true" } else { "false" }
 
 Write-Host "Compilo il server MCP..." -ForegroundColor Cyan
 dotnet publish (Join-Path $root "src\Infinall.WindowsAgent\Infinall.WindowsAgent.csproj") `
-    -c Release -r $Runtime --self-contained $selfContainedValue -o $agentOut -p:PublishSingleFile=false
+    -c Release -r $Runtime --self-contained $selfContainedValue -o $agentStage -p:PublishSingleFile=false
 if ($LASTEXITCODE -ne 0) { throw "Compilazione del server MCP non riuscita (codice $LASTEXITCODE)." }
 
 Write-Host "Compilo l'app WinUI 3..." -ForegroundColor Cyan
@@ -32,20 +34,30 @@ dotnet publish (Join-Path $root "src\Infinall.WindowsAgent.Desktop\Infinall.Wind
     -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=false
 if ($LASTEXITCODE -ne 0) { throw "Compilazione dell'app WinUI 3 non riuscita (codice $LASTEXITCODE)." }
 
+# L'agente va copiato DOPO la pubblicazione dell'app, cosi' nessun passaggio lo sovrascrive o lo cancella.
+$agentOut = Join-Path $desktopOut "agent"
+New-Item -ItemType Directory -Path $agentOut -Force | Out-Null
+Copy-Item -Path (Join-Path $agentStage "*") -Destination $agentOut -Recurse -Force
+Remove-Item $agentStage -Recurse -Force
+
 $exePath = Join-Path $desktopOut "Infinall.WindowsAgent.Desktop.exe"
-if (-not (Test-Path $exePath)) { throw "EXE non trovato dopo la compilazione: $exePath" }
+$agentExe = Join-Path $agentOut "Infinall.WindowsAgent.exe"
+if (-not (Test-Path $exePath)) { throw "EXE dell'app non trovato dopo la compilazione: $exePath" }
+if (-not (Test-Path $agentExe)) { throw "EXE dell'agente MCP non trovato nel pacchetto: $agentExe" }
+if (-not (Test-Path (Join-Path $agentOut "appsettings.json"))) { throw "appsettings.json dell'agente mancante nel pacchetto." }
 
 $readme = @"
 INFINALL WINDOWS AGENT
 
-1. Estrai tutto lo ZIP in una cartella, per esempio C:\InfinallWindowsAgent.
+1. Estrai TUTTO lo ZIP in una cartella fissa, per esempio C:\InfinallWindowsAgent.
+   Non avviare l'exe da dentro lo ZIP e non separarlo dalla cartella 'agent'.
 2. Apri Infinall.WindowsAgent.Desktop.exe.
-3. L'agente e il tunnel si avviano automaticamente.
-4. Se cloudflared manca, l'app propone di installarlo con winget.
-5. Copia URL MCP e token nell'integrazione MCP di Infinall solo al primo collegamento o quando cambia l'URL temporaneo.
+3. Agente MCP e tunnel ngrok si avviano da soli. La prima volta l'app chiede
+   l'authtoken ngrok e il tuo dominio statico (dashboard.ngrok.com/domains).
+4. URL MCP e chiave sono fissi: li trovi nel pulsante 'Connessione MCP' in basso a sinistra.
 
-Il sito incorporato e' bloccato su https://app.infinall.ai.
-Le operazioni MCP consentite vengono eseguite automaticamente nel workspace C:\InfinallWorkspace.
+Se qualcosa non parte: Connessione MCP -> Apri registro.
+Il registro si trova in %LOCALAPPDATA%\InfinallWindowsAgent\desktop.log
 "@
 Set-Content -Path (Join-Path $desktopOut "LEGGIMI.txt") -Value $readme -Encoding UTF8
 
@@ -55,5 +67,6 @@ Compress-Archive -Path (Join-Path $desktopOut "*") -DestinationPath $zipPath
 
 Write-Host ""
 Write-Host "Build completata:" -ForegroundColor Green
-Write-Host "  EXE : $exePath"
-Write-Host "  ZIP : $zipPath"
+Write-Host "  EXE    : $exePath"
+Write-Host "  Agente : $agentExe"
+Write-Host "  ZIP    : $zipPath"
