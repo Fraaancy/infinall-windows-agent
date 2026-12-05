@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Infinall Windows Agent</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; background: #0f1115; color: #e8eaed; }
+  header { padding: 20px 28px; border-bottom: 1px solid #22262e; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .tag { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1b2029; border: 1px solid #2a303b; }
+  .tag.ok { color: #7ee2a8; border-color: #27503a; }
+  .tag.warn { color: #ffcf6b; border-color: #574river; }
+  .tag.bad { color: #ff8e8e; border-color: #5b2a2a; }
+  main { padding: 24px 28px; display: grid; gap: 24px; max-width: 1100px; }
+  section { background: #141821; border: 1px solid #222733; border-radius: 14px; padding: 18px 20px; }
+  h2 { font-size: 14px; margin: 0 0 14px; text-transform: uppercase; letter-spacing: .08em; color: #93a0b4; }
+  .card { border: 1px solid #262c38; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; background: #171c26; }
+  .card h3 { margin: 0 0 6px; font-size: 15px; }
+  .card p { margin: 0 0 10px; color: #9aa6b8; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  button { font: inherit; border: none; border-radius: 9px; padding: 9px 16px; cursor: pointer; margin-right: 8px; }
+  .approve { background: #2f7d4f; color: #fff; }
+  .reject { background: #8c3434; color: #fff; }
+  .neutral { background: #28303d; color: #e8eaed; }
+  .danger { background: #b23b3b; color: #fff; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #222733; }
+  th { color: #8e9bb0; font-weight: 500; }
+  .status-approved { color: #7ee2a8; }
+  .status-denied { color: #ff8e8e; }
+  .status-pending { color: #ffcf6b; }
+  .status-auto, .status-ok { color: #8fb4ff; }
+  .empty { color: #6d7889; font-size: 13px; }
+  code { background: #10141c; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Infinall Windows Agent</h1>
+  <span class="tag" id="workspace">workspace</span>
+  <span class="tag" id="tokenState">token</span>
+  <span class="tag" id="lockState">stato</span>
+  <button class="danger" id="lockButton">Blocca tutto</button>
+  <button class="neutral" id="stopAll">Termina processi</button>
+</header>
+
+<main>
+  <section>
+    <h2>Approvazioni in attesa</h2>
+    <div id="pending"><p class="empty">Nessuna richiesta in attesa.</p></div>
+  </section>
+
+  <section>
+    <h2>Processi avviati dall'agente</h2>
+    <div id="processes"><p class="empty">Nessun processo attivo.</p></div>
+  </section>
+
+  <section>
+    <h2>Registro operazioni</h2>
+    <table>
+      <thead><tr><th>Ora</th><th>Tool</th><th>Operazione</th><th>Esito</th></tr></thead>
+      <tbody id="audit"></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+const el = (id) => document.getElementById(id);
+let lockdown = false;
+
+async function post(url, body) {
+  await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : null
+  });
+  refresh();
+}
+
+function renderPending(items) {
+  const host = el('pending');
+  if (!items.length) { host.innerHTML = '<p class="empty">Nessuna richiesta in attesa.</p>'; return; }
+  host.innerHTML = items.map(item => `
+    <div class="card">
+      <h3>${escapeHtml(item.summary)}</h3>
+      <p>Tool: <code>${escapeHtml(item.tool)}</code>\n${escapeHtml(item.details || '')}</p>
+      <button class="approve" data-approve="${item.id}">Approva</button>
+      <button class="reject" data-reject="${item.id}">Rifiuta</button>
+    </div>`).join('');
+}
+
+function renderProcesses(items) {
+  const host = el('processes');
+  if (!items.length) { host.innerHTML = '<p class="empty">Nessun processo attivo.</p>'; return; }
+  host.innerHTML = items.map(p => `
+    <div class="card">
+      <h3>${escapeHtml(p.name)} <span class="empty">PID ${p.processId}</span></h3>
+      <p>Avviato alle ${escapeHtml(p.startedAt || '-')}</p>
+      <button class="reject" data-stop="${p.processId}">Termina</button>
+    </div>`).join('');
+}
+
+function renderAudit(items) {
+  el('audit').innerHTML = items.map(entry => `
+    <tr>
+      <td>${new Date(entry.time).toLocaleTimeString('it-IT')}</td>
+      <td><code>${escapeHtml(entry.tool)}</code></td>
+      <td>${escapeHtml(entry.summary)}</td>
+      <td class="status-${escapeHtml(entry.status)}">${escapeHtml(entry.status)}</td>
+    </tr>`).join('');
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function refresh() {
+  try {
+    const state = await (await fetch('/panel/state')).json();
+    lockdown = state.lockdown;
+    el('workspace').textContent = state.workspace;
+    el('tokenState').textContent = state.tokenConfigured ? 'token configurato' : 'token mancante';
+    el('tokenState').className = 'tag ' + (state.tokenConfigured ? 'ok' : 'bad');
+    el('lockState').textContent = state.lockdown ? 'bloccato' : (state.requireApproval ? 'approvazione attiva' : 'approvazione disattivata');
+    el('lockState').className = 'tag ' + (state.lockdown ? 'bad' : state.requireApproval ? 'ok' : 'warn');
+    el('lockButton').textContent = state.lockdown ? 'Sblocca agente' : 'Blocca tutto';
+    renderPending(state.pending || []);
+    renderProcesses(state.processes || []);
+    renderAudit(state.audit || []);
+  } catch (error) {
+    el('lockState').textContent = 'agente non raggiungibile';
+    el('lockState').className = 'tag bad';
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const target = event.target;
+  if (target.dataset.approve) post(`/panel/approvals/${target.dataset.approve}/approve`);
+  if (target.dataset.reject) post(`/panel/approvals/${target.dataset.reject}/reject`);
+  if (target.dataset.stop) post(`/panel/processes/${target.dataset.stop}/stop`);
+});
+
+el('lockButton').addEventListener('click', () => post('/panel/lockdown', { enabled: !lockdown }));
+el('stopAll').addEventListener('click', () => post('/panel/processes/stop-all'));
+
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

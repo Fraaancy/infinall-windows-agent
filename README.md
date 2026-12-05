@@ -1,64 +1,90 @@
 # Infinall Windows Agent
 
-Server MCP locale per Windows 11 che consente a Infinall Chat di lavorare in un workspace controllato: leggere e scrivere file, compilare progetti e avviare processi consentiti.
+Server MCP locale per Windows 11 che permette a Infinall Chat di lavorare davvero sul PC: creare progetti, compilarli, leggere gli errori, avviare processi e aprire l'app sul desktop, sempre dentro un workspace controllato e con approvazione dell'utente.
 
-> Stato: prototipo iniziale. Non esporre direttamente il server su Internet e non usare un token debole.
+> Stato: prototipo funzionante. Il pannello di controllo e' una pagina locale servita dall'agente; l'app WinUI con WebView2 e' il passo successivo.
+
+## Architettura
+
+```text
+Infinall Chat  ->  URL HTTPS del tunnel  ->  agente locale (porta 4876)  ->  workspace, compilatori, processi
+                                            pannello di controllo (porta 4877, solo locale)
+```
+
+La porta 4876 espone solo `/mcp` e `/health`. Il pannello sulla 4877 non viene mai pubblicato dal tunnel.
 
 ## Requisiti
 
 - Windows 11
 - .NET 8 SDK
-- Un tunnel HTTPS autenticato compatibile con endpoint HTTP locale
+- `cloudflared` per il tunnel: `winget install --id Cloudflare.cloudflared`
 
-## Avvio rapido
-
-1. Clona il repository e passa al branch `develop`.
-2. Crea `src/Infinall.WindowsAgent/appsettings.Local.json`:
-
-```json
-{
-  "Agent": {
-    "Workspace": "C:\\InfinallWorkspace",
-    "AccessToken": "INSERISCI_UN_TOKEN_CASUALE_LUNGO"
-  }
-}
-```
-
-3. Avvia con:
+## Installazione in quattro passi
 
 ```powershell
-dotnet run --project .\src\Infinall.WindowsAgent -- --environment Local
+git clone https://github.com/Fraaancy/infinall-windows-agent.git
+cd infinall-windows-agent
+git checkout feature/desktop-control-center
+
+.\scripts\setup.ps1          # crea workspace, token e appsettings.Local.json
+.\scripts\run-agent.ps1      # avvia l'agente e apre il pannello
+.\scripts\start-tunnel.ps1   # pubblica solo la porta MCP via HTTPS
 ```
 
-4. Verifica `http://127.0.0.1:4876/health`.
-5. Pubblica `/mcp` attraverso un tunnel HTTPS in uscita. Non aprire porte sul router.
-6. In Infinall aggiungi il connettore:
-   - Nome: `Windows 11 Agent`
-   - URL: URL HTTPS del tunnel seguito da `/mcp`
-   - Token: lo stesso valore di `AccessToken`
+Poi, in Infinall, aggiungi il connettore MCP:
 
-## Strumenti MCP iniziali
+- **Name:** `Windows 11 Agent`
+- **MCP server URL:** l'URL del tunnel seguito da `/mcp`
+- **Access token:** il token stampato da `setup.ps1`
 
-- `workspace_info`
-- `list_files`
-- `read_file`
-- `write_file`
-- `run_command`
-- `launch_process`
+## Verifica rapida
 
-Tutti i percorsi sono relativi a `C:\InfinallWorkspace`. I tentativi di uscita dal workspace vengono bloccati. I processi sono limitati dall'allowlist in configurazione e gli argomenti vengono passati senza shell, riducendo i rischi di injection.
+```powershell
+# L'agente risponde
+Invoke-RestMethod http://127.0.0.1:4876/health
 
-## Limiti di questa versione
+# Il token funziona ed elenca gli strumenti
+$token = (Get-Content .\src\Infinall.WindowsAgent\appsettings.Local.json -Raw | ConvertFrom-Json).Agent.AccessToken
+Invoke-RestMethod -Uri http://127.0.0.1:4876/mcp -Method Post `
+  -Headers @{ Authorization = "Bearer $token" } `
+  -ContentType 'application/json' `
+  -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
 
-- Non dispone ancora di interfaccia WinUI per approvare localmente le operazioni.
-- Non installa automaticamente il tunnel HTTPS.
-- Il trasporto MCP va verificato con il formato esatto accettato dal connettore Infinall.
-- `launch_process` può avviare soltanto eseguibili presenti nell'allowlist.
+## Strumenti MCP
+
+| Tool | Cosa fa | Approvazione |
+|---|---|---|
+| `agent_status` | Stato, blocco, code e processi | No |
+| `workspace_info` | Workspace ed eseguibili consentiti | No |
+| `list_files` | Elenca file e cartelle | No |
+| `read_file` | Legge un file di testo | No |
+| `write_file` | Crea o sovrascrive un file | Si |
+| `delete_path` | Elimina file o cartella | Si |
+| `run_command` | Esegue un comando e restituisce i log | Si |
+| `launch_process` | Avvia senza attendere, per i dev server | Si |
+| `open_path` | Apre file, exe o cartella sul desktop | Si |
+| `list_processes` | Processi avviati dall'agente | No |
+| `stop_process` | Termina un processo dell'agente | No |
+
+## Pannello di controllo
+
+Su `http://127.0.0.1:4877/` trovi approvazioni in attesa con il dettaglio del comando, processi attivi con arresto singolo, registro delle ultime operazioni, pulsante **Blocca tutto** e **Termina processi**.
+
+## Esempio d'uso
+
+1. In chat: "crea una console app in C# nel workspace, compilala e aprila".
+2. L'agente chiede conferma per ogni scrittura e per ogni comando.
+3. Approvi dal pannello; `dotnet build` viene eseguito e i log tornano in chat.
+4. Approvi `open_path` e l'app si apre sul tuo desktop.
 
 ## Sicurezza
 
-- Usa un token casuale di almeno 32 byte.
-- Mantieni l'ascolto su `127.0.0.1`.
-- Non aggiungere `cmd`, `explorer` o eseguibili arbitrari all'allowlist senza un sistema di approvazione locale.
-- Revoca il token se l'URL o la configurazione vengono condivisi.
-- Esegui l'agente senza privilegi amministrativi.
+Regole complete in [docs/SECURITY.md](docs/SECURITY.md). In breve: token casuale, workspace isolato, allowlist di eseguibili, nessuna shell, nessuna elevazione, approvazione per ogni scrittura o esecuzione, interruttore di blocco immediato.
+
+## Limiti attuali
+
+- Interfaccia web locale, non ancora app WinUI con WebView2.
+- Il tunnel rapido genera un URL temporaneo: dopo un riavvio va aggiornato in Infinall.
+- Il registro vive in memoria e si azzera al riavvio.
+- `run_command` accetta solo gli eseguibili dell'allowlist.
