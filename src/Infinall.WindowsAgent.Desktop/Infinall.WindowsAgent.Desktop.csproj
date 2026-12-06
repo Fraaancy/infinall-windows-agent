@@ -14,6 +14,7 @@
     <RootNamespace>Infinall.WindowsAgent.Desktop</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon Condition="Exists('Assets\infinall-mark.ico')">Assets\infinall-mark.ico</ApplicationIcon>
+    <Version>0.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
