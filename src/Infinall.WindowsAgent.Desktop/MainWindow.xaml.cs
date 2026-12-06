@@ -161,6 +161,42 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Riconnessione leggera: se l'agente locale risponde ancora riavvia solo il tunnel,
+    /// così non interrompe le operazioni in corso. Riavvia l'agente solo se è caduto.
+    /// </summary>
+    private async Task ReconnectAsync()
+    {
+        if (!await _startGate.WaitAsync(0)) return;
+        try
+        {
+            if (!await IsAgentHealthyAsync().ConfigureAwait(false))
+            {
+                SetAgentState("Riavvio...");
+                var agentError = await StartAgentAsync().ConfigureAwait(false);
+                if (agentError is not null)
+                {
+                    Fail("agent", "Agente locale non riavviato", agentError);
+                    SetAgentState("Errore: " + agentError);
+                    SetTunnelState("Non avviato: l'agente locale non è attivo", false);
+                    return;
+                }
+            }
+
+            SetAgentState($"Attivo \u00B7 porta {_settings.McpPort}");
+            await EnsureNgrokAndStartTunnelAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write("reconnect", ex);
+            _lastError = ex.Message;
+        }
+        finally
+        {
+            _startGate.Release();
+        }
+    }
+
     private async Task<string?> StartAgentAsync()
     {
         // Un agente rimasto aperto da una sessione precedente può avere un token vecchio: lo chiudo sempre.
@@ -583,7 +619,7 @@ public sealed partial class MainWindow : Window
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(1500).ConfigureAwait(false);
-                    if (!_closing) await StartServicesAsync().ConfigureAwait(false);
+                    if (!_closing) await ReconnectAsync().ConfigureAwait(false);
                 });
             });
         };
@@ -621,7 +657,7 @@ public sealed partial class MainWindow : Window
                             _publicHealthFailures = 0;
                             _lastError = "Il link pubblico non risponde: riavvio automatico del tunnel.";
                             SetTunnelState("Riconnessione in corso...", false, transient: true);
-                            await StartServicesAsync().ConfigureAwait(false);
+                            await ReconnectAsync().ConfigureAwait(false);
                             return;
                         }
                     }

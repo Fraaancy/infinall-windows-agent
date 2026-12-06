@@ -83,3 +83,16 @@ Output:
 artifacts\InfinallWindowsAgent\Infinall.WindowsAgent.Desktop.exe
 artifacts\InfinallWindowsAgent-win-x64.zip
 ```
+
+## Automazione desktop e velocità
+
+L'agente espone anche strumenti MCP per:
+
+- acquisire screenshot di tutti i monitor, con posizione del cursore e finestra attiva;
+- muovere e fare clic con mouse, scorrere, digitare testo e premere combinazioni di tasti;
+- eseguire uno script PowerShell completo con `run_script`;
+- raggruppare più operazioni in una sola chiamata con `batch`.
+
+`batch` e `run_script` riducono i passaggi tra Infinall e il PC. Mouse, tastiera e screenshot funzionano solo nella sessione Windows interattiva, con PC acceso e sbloccato.
+
+Il tunnel viene controllato automaticamente: durante brevi interruzioni lo stato resta **Connessione in corso** e diventa errore solo dopo tre controlli falliti. Se necessario, l'app riavvia solo ngrok senza interrompere l'agente e i processi avviati.
