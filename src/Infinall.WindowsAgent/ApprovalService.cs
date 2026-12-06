@@ -31,6 +31,18 @@ public sealed class ApprovalService
     }
 
     /// <summary>Sempre false: senza approvazioni manuali non ci sono ID da risolvere.</summary>
+    /// <summary>Registra un'operazione automatica e la blocca se Blocca tutto e' attivo.</summary>
+    public void Record(string tool, string summary)
+    {
+        if (Lockdown)
+        {
+            _audit.Add(tool, summary, "denied");
+            throw new InvalidOperationException("Operazione rifiutata: Blocca tutto e' attivo.");
+        }
+
+        _audit.Add(tool, summary, "ok");
+    }
+
     public bool Resolve(string id, bool approved) => false;
 
     /// <summary>

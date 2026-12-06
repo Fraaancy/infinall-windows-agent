@@ -49,6 +49,10 @@ public sealed partial class MainWindow : Window
     private string _tunnelStatus = "In attesa dell'agente...";
     private string? _lastError;
     private bool _closing;
+    private CancellationTokenSource? _tunnelMonitorCts;
+    private int _publicHealthFailures;
+    private bool _tunnelConnected;
+    private bool _tunnelConnecting;
 
     public MainWindow()
     {
@@ -132,6 +136,7 @@ public sealed partial class MainWindow : Window
             _lastError = null;
 
             SetAgentState("Avvio...");
+            SetTunnelState("Connessione in corso...", false, transient: true);
             var agentError = await StartAgentAsync();
             if (agentError is not null)
             {
@@ -439,6 +444,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task StartNgrokTunnelAsync(string ngrok)
     {
+        _tunnelMonitorCts?.Cancel();
         StopProcess(_tunnelProcess);
         _tunnelProcess = null;
 
@@ -458,6 +464,7 @@ public sealed partial class MainWindow : Window
                 SetTunnelState($"Attivo · {domain}", true);
                 DesktopLog.Write("tunnel", "Tunnel raggiungibile da Internet.");
                 await VerifyMcpThroughTunnelAsync(domain);
+                StartTunnelMonitor(domain);
                 return;
             }
 
@@ -544,10 +551,11 @@ public sealed partial class MainWindow : Window
         {
             var hint = ExplainNgrokError(AllLines(_tunnelOutput));
             _lastError = hint;
-            SetTunnelState($"ngrok è avviato ma {domain} non risponde · {hint}", false);
-            DesktopLog.Write("tunnel", "Tunnel avviato ma /health non raggiungibile. " + AllLines(_tunnelOutput));
+            SetTunnelState($"Connessione in corso · {domain}", false, transient: true);
+            DesktopLog.Write("tunnel", "Tunnel avviato ma /health non ancora raggiungibile. " + AllLines(_tunnelOutput));
             HookTunnelExit(process);
-            return TunnelOutcome.Failed;
+            StartTunnelMonitor(domain);
+            return TunnelOutcome.Online;
         }
 
         var output = AllLines(_tunnelOutput);
@@ -571,7 +579,12 @@ public sealed partial class MainWindow : Window
             {
                 if (_closing || !ReferenceEquals(process, _tunnelProcess)) return;
                 _lastError = reason;
-                SetTunnelState("Tunnel chiuso: " + reason, false);
+                SetTunnelState("Riconnessione in corso...", false, transient: true);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(1500).ConfigureAwait(false);
+                    if (!_closing) await StartServicesAsync().ConfigureAwait(false);
+                });
             });
         };
     }
@@ -580,6 +593,59 @@ public sealed partial class MainWindow : Window
     /// Controlla che Infinall possa davvero parlare con l'agente attraverso il tunnel:
     /// una risposta HTML significa che ngrok ha restituito la sua pagina di avviso.
     /// </summary>
+    private void StartTunnelMonitor(string domain)
+    {
+        _tunnelMonitorCts?.Cancel();
+        _tunnelMonitorCts?.Dispose();
+        _tunnelMonitorCts = new CancellationTokenSource();
+        var token = _tunnelMonitorCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+                while (!token.IsCancellationRequested && !_closing)
+                {
+                    if (await CheckPublicHealthAsync(domain, token).ConfigureAwait(false))
+                    {
+                        _publicHealthFailures = 0;
+                        if (!_tunnelConnected) SetTunnelState("Attivo · " + domain, true);
+                    }
+                    else
+                    {
+                        _publicHealthFailures++;
+                        DesktopLog.Write("tunnel", $"Controllo pubblico fallito ({_publicHealthFailures}/3).");
+                        if (_publicHealthFailures >= 3)
+                        {
+                            _publicHealthFailures = 0;
+                            _lastError = "Il link pubblico non risponde: riavvio automatico del tunnel.";
+                            SetTunnelState("Riconnessione in corso...", false, transient: true);
+                            await StartServicesAsync().ConfigureAwait(false);
+                            return;
+                        }
+                    }
+
+                    await Task.Delay(_tunnelConnected ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(4), token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { DesktopLog.Write("tunnel", ex); }
+        }, token);
+    }
+
+    private static async Task<bool> CheckPublicHealthAsync(string domain, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+            client.DefaultRequestHeaders.Add("ngrok-skip-browser-warning", "1");
+            using var response = await client.GetAsync($"https://{domain}/health", cancellationToken).ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { return false; }
+    }
     private async Task VerifyMcpThroughTunnelAsync(string domain)
     {
         try
@@ -884,16 +950,21 @@ public sealed partial class MainWindow : Window
         DesktopLog.Write("stato", "Agente: " + message);
     }
 
-    private void SetTunnelState(string message, bool connected)
+    private void SetTunnelState(string message, bool connected, bool transient = false)
     {
         _tunnelStatus = message;
+        _tunnelConnected = connected;
+        _tunnelConnecting = transient && !connected;
         DesktopLog.Write("stato", "Tunnel: " + message);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_closing) return;
-            McpStatusDot.Fill = new SolidColorBrush(connected
+            var color = connected
                 ? ColorHelper.FromArgb(255, 76, 195, 138)
-                : ColorHelper.FromArgb(255, 232, 93, 77));
+                : _tunnelConnecting
+                    ? ColorHelper.FromArgb(255, 245, 181, 76)
+                    : ColorHelper.FromArgb(255, 232, 93, 77);
+            McpStatusDot.Fill = new SolidColorBrush(color);
         });
     }
 
@@ -1053,6 +1124,7 @@ public sealed partial class MainWindow : Window
     private void Window_Closed(object sender, WindowEventArgs args)
     {
         _closing = true;
+        _tunnelMonitorCts?.Cancel();
         DesktopLog.Write("app", "Chiusura app: fermo agente e tunnel.");
         StopProcess(_tunnelProcess);
         StopProcess(_agentProcess);

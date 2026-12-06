@@ -13,6 +13,7 @@ builder.Services.AddSingleton<ApprovalService>();
 builder.Services.AddSingleton<ProcessRegistry>();
 builder.Services.AddSingleton<WorkspaceGuard>();
 builder.Services.AddSingleton<CommandRunner>();
+builder.Services.AddSingleton<DesktopAutomation>();
 builder.Services.AddSingleton<McpHandler>();
 
 var app = builder.Build();
