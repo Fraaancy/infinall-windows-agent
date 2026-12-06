@@ -312,7 +312,8 @@ public sealed class DesktopAutomation
             return;
         }
         using var parameters = new EncoderParameters(1);
-        parameters.Param[0] = new EncoderParameter(Encoder.Quality, quality);
+        // Qualifica esplicitamente per evitare ambiguita' con System.Text.Encoder
+        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
         bitmap.Save(path, codec, parameters);
     }
 
