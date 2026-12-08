@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Infinall.WindowsAgent;
 using Microsoft.Extensions.Options;
 
@@ -14,6 +15,7 @@ builder.Services.AddSingleton<ProcessRegistry>();
 builder.Services.AddSingleton<WorkspaceGuard>();
 builder.Services.AddSingleton<CommandRunner>();
 builder.Services.AddSingleton<DesktopAutomation>();
+builder.Services.AddSingleton<ClientBridge>();
 builder.Services.AddSingleton<McpHandler>();
 
 var app = builder.Build();
@@ -63,11 +65,23 @@ app.MapGet("/health", (ApprovalService approvals) => Results.Ok(new
     lockdown = approvals.Lockdown
 }));
 
-app.MapGet("/mcp", () => Results.Json(
-    new { error = "Questo endpoint accetta solo richieste POST JSON-RPC." },
-    statusCode: StatusCodes.Status405MethodNotAllowed));
+// Canale SSE persistente: permette al server di inviare richieste al client (es. sampling).
+app.MapGet("/mcp", async (HttpContext context, ClientBridge bridge) =>
+{
+    var token = agentOptions.AccessToken;
+    if (string.IsNullOrWhiteSpace(token) || !IsAuthorized(context, token))
+        return Results.Unauthorized();
 
-app.MapPost("/mcp", async (HttpContext context, McpHandler handler, AuditLog audit) =>
+    var accept = context.Request.Headers.Accept.ToString();
+    if (!accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+        return Results.Json(
+            new { error = "Usa POST JSON-RPC, oppure GET con Accept: text/event-stream per aprire il canale." },
+            statusCode: StatusCodes.Status405MethodNotAllowed);
+
+    return await OpenListeningStreamAsync(context, bridge);
+});
+
+app.MapPost("/mcp", async (HttpContext context, McpHandler handler, AuditLog audit, ClientBridge bridge) =>
 {
     var token = agentOptions.AccessToken;
     if (string.IsNullOrWhiteSpace(token) || token == "CHANGE_ME" || token.Length < 24)
@@ -93,6 +107,16 @@ app.MapPost("/mcp", async (HttpContext context, McpHandler handler, AuditLog aud
     {
         var root = document.RootElement;
 
+        // Risposte del client alle richieste inviate dal server (sampling, roots, ...).
+        if (TryHandleClientResponses(root, bridge))
+            return Results.StatusCode(StatusCodes.Status202Accepted);
+
+        var wantsStream = context.Request.Headers.Accept.ToString()
+            .Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
+
+        if (wantsStream)
+            return await HandleStreamingAsync(context, handler, bridge, root, jsonOptions);
+
         if (root.ValueKind == JsonValueKind.Array)
         {
             var responses = new List<object>();
@@ -115,7 +139,7 @@ app.MapPost("/mcp", async (HttpContext context, McpHandler handler, AuditLog aud
 });
 
 // Pannello locale: visibile solo sulla porta privata.
-app.MapGet("/panel/state", (ApprovalService approvals, AuditLog audit, ProcessRegistry processes, WorkspaceGuard guard) => Results.Ok(new
+app.MapGet("/panel/state", (ApprovalService approvals, AuditLog audit, ProcessRegistry processes, WorkspaceGuard guard, ClientBridge bridge) => Results.Ok(new
 {
     workspace = guard.Root,
     lockdown = approvals.Lockdown,
@@ -123,6 +147,7 @@ app.MapGet("/panel/state", (ApprovalService approvals, AuditLog audit, ProcessRe
     mcpPort = agentOptions.McpPort,
     panelPort = agentOptions.PanelPort,
     tokenConfigured = agentOptions.AccessToken is not (null or "CHANGE_ME") && agentOptions.AccessToken.Length >= 24,
+    mcpClient = bridge.Summary(),
     pending = approvals.Pending,
     processes = processes.List(),
     audit = audit.Recent()
@@ -174,21 +199,124 @@ static bool IsAuthorized(HttpContext context, string token)
     return CryptographicOperations.FixedTimeEquals(supplied, expected);
 }
 
-static async Task<IResult> WriteAsync(HttpContext context, object payload, JsonSerializerOptions options)
+// Il client risponde alle richieste del server con un POST normale: qui le smistiamo.
+static bool TryHandleClientResponses(JsonElement root, ClientBridge bridge)
 {
-    var json = JsonSerializer.Serialize(payload, options);
-    var accept = context.Request.Headers.Accept.ToString();
-
-    if (accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+    if (root.ValueKind == JsonValueKind.Object)
     {
-        context.Response.ContentType = "text/event-stream";
-        context.Response.Headers.CacheControl = "no-cache";
-        await context.Response.WriteAsync($"event: message\ndata: {json}\n\n", context.RequestAborted);
+        if (root.TryGetProperty("method", out _)) return false;
+        if (!root.TryGetProperty("result", out _) && !root.TryGetProperty("error", out _)) return false;
+        bridge.TryResolveResponse(root);
+        return true;
     }
-    else
+
+    if (root.ValueKind == JsonValueKind.Array)
     {
-        context.Response.ContentType = "application/json";
-        await context.Response.WriteAsync(json, context.RequestAborted);
+        var handled = false;
+        foreach (var element in root.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object) return false;
+            if (element.TryGetProperty("method", out _)) return false;
+            if (!element.TryGetProperty("result", out _) && !element.TryGetProperty("error", out _)) return false;
+            bridge.TryResolveResponse(element);
+            handled = true;
+        }
+
+        return handled;
+    }
+
+    return false;
+}
+
+// Risposta in streaming: mentre il tool lavora, il server puo' inviare richieste al client.
+static async Task<IResult> HandleStreamingAsync(HttpContext context, McpHandler handler, ClientBridge bridge, JsonElement root, JsonSerializerOptions options)
+{
+    context.Response.ContentType = "text/event-stream";
+    context.Response.Headers.CacheControl = "no-cache";
+    await context.Response.Body.FlushAsync(context.RequestAborted);
+
+    var channel = Channel.CreateUnbounded<string>();
+    var streamId = bridge.AddStream(channel);
+
+    var pump = Task.Run(async () =>
+    {
+        try
+        {
+            await foreach (var message in channel.Reader.ReadAllAsync(context.RequestAborted))
+            {
+                await context.Response.WriteAsync($"event: message\ndata: {message}\n\n", context.RequestAborted);
+                await context.Response.Body.FlushAsync(context.RequestAborted);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ChannelClosedException) { }
+    });
+
+    try
+    {
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var element in root.EnumerateArray())
+            {
+                var item = await handler.HandleAsync(element, context.RequestAborted);
+                if (item is not null) channel.Writer.TryWrite(JsonSerializer.Serialize(item, options));
+            }
+        }
+        else
+        {
+            var response = await handler.HandleAsync(root, context.RequestAborted);
+            if (response is not null) channel.Writer.TryWrite(JsonSerializer.Serialize(response, options));
+        }
+    }
+    finally
+    {
+        bridge.RemoveStream(streamId);
+        channel.Writer.TryComplete();
+        try { await pump; } catch { }
+    }
+
+    return Results.Empty;
+}
+
+// Canale aperto su GET: resta in ascolto finche' il client non chiude.
+static async Task<IResult> OpenListeningStreamAsync(HttpContext context, ClientBridge bridge)
+{
+    context.Response.ContentType = "text/event-stream";
+    context.Response.Headers.CacheControl = "no-cache";
+    await context.Response.Body.FlushAsync(context.RequestAborted);
+
+    var channel = Channel.CreateUnbounded<string>();
+    var streamId = bridge.AddStream(channel);
+
+    try
+    {
+        while (!context.RequestAborted.IsCancellationRequested)
+        {
+            string? message = null;
+            try
+            {
+                using var waiting = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                waiting.CancelAfter(TimeSpan.FromSeconds(20));
+                message = await channel.Reader.ReadAsync(waiting.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (context.RequestAborted.IsCancellationRequested) break;
+            }
+
+            if (message is null)
+                await context.Response.WriteAsync(": keep-alive\n\n", context.RequestAborted);
+            else
+                await context.Response.WriteAsync($"event: message\ndata: {message}\n\n", context.RequestAborted);
+
+            await context.Response.Body.FlushAsync(context.RequestAborted);
+        }
+    }
+    catch (OperationCanceledException) { }
+    catch (ChannelClosedException) { }
+    finally
+    {
+        bridge.RemoveStream(streamId);
     }
 
     return Results.Empty;

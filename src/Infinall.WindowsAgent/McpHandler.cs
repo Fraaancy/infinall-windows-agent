@@ -8,7 +8,7 @@ namespace Infinall.WindowsAgent;
 public sealed class McpHandler
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = false };
-    private const string AgentVersion = "0.5.0";
+    private const string AgentVersion = "0.6.0";
 
     private readonly AgentOptions _options;
     private readonly WorkspaceGuard _guard;
@@ -16,6 +16,7 @@ public sealed class McpHandler
     private readonly ApprovalService _approvals;
     private readonly ProcessRegistry _processes;
     private readonly DesktopAutomation _desktop;
+    private readonly ClientBridge _client;
 
     public McpHandler(
         IOptions<AgentOptions> options,
@@ -23,7 +24,8 @@ public sealed class McpHandler
         CommandRunner runner,
         ApprovalService approvals,
         ProcessRegistry processes,
-        DesktopAutomation desktop)
+        DesktopAutomation desktop,
+        ClientBridge client)
     {
         _options = options.Value;
         _guard = guard;
@@ -31,6 +33,7 @@ public sealed class McpHandler
         _approvals = approvals;
         _processes = processes;
         _desktop = desktop;
+        _client = client;
     }
 
     public async Task<object?> HandleAsync(JsonElement request, CancellationToken cancellationToken)
@@ -39,6 +42,7 @@ public sealed class McpHandler
         JsonNode? id = request.TryGetProperty("id", out var idElement) && idElement.ValueKind is not JsonValueKind.Null
             ? JsonNode.Parse(idElement.GetRawText())
             : null;
+        var parameters = request.TryGetProperty("params", out var paramsElement) ? paramsElement : default;
 
         if (method is null) return Error(id, -32600, "Richiesta JSON-RPC non valida: manca 'method'.");
         if (method.StartsWith("notifications/", StringComparison.Ordinal)) return null;
@@ -47,23 +51,10 @@ public sealed class McpHandler
         {
             object result = method switch
             {
-                "initialize" => new
-                {
-                    protocolVersion = "2025-06-18",
-                    capabilities = new { tools = new { listChanged = false } },
-                    serverInfo = new { name = "infinall-windows-agent", version = AgentVersion },
-                    instructions =
-                        $"Agente Windows con pieno accesso al PC di {Environment.UserName} ({Environment.MachineName}). " +
-                        $"Cartella predefinita: {_guard.Root}. Percorsi assoluti consentiti su tutti i dischi. " +
-                        "Nessuna approvazione manuale: esegui subito. " +
-                        "Per andare veloce usa un solo tool quando basta: write_file crea anche le cartelle mancanti; " +
-                        "run_script esegue piu' comandi PowerShell in una sola chiamata; " +
-                        "batch esegue piu' tool in una sola richiesta. " +
-                        "Usa screenshot per vedere lo schermo, mouse_click/type_text/press_keys per usare mouse e tastiera."
-                },
+                "initialize" => Initialize(parameters),
                 "ping" => new { },
                 "tools/list" => new { tools = ToolDefinitions() },
-                "tools/call" => await CallToolAsync(request.GetProperty("params"), cancellationToken).ConfigureAwait(false),
+                "tools/call" => await CallToolAsync(parameters, cancellationToken).ConfigureAwait(false),
                 _ => throw new NotSupportedException($"Metodo MCP non supportato: {method}")
             };
 
@@ -79,6 +70,29 @@ public sealed class McpHandler
                 result = new { content = new[] { new { type = "text", text = ex.Message } }, isError = true }
             };
         }
+    }
+
+    private object Initialize(JsonElement parameters)
+    {
+        _client.CaptureInitialize(parameters);
+        _approvals.Record("mcp_initialize",
+            $"Client: {_client.ClientName ?? "sconosciuto"} {_client.ClientVersion} | protocollo {_client.ProtocolVersion} | capabilities {_client.RawCapabilities ?? "{}"}");
+
+        return new
+        {
+            protocolVersion = "2025-06-18",
+            capabilities = new { tools = new { listChanged = false } },
+            serverInfo = new { name = "infinall-windows-agent", version = AgentVersion },
+            instructions =
+                $"Agente Windows con pieno accesso al PC di {Environment.UserName} ({Environment.MachineName}). " +
+                $"Cartella predefinita: {_guard.Root}. Percorsi assoluti consentiti su tutti i dischi. " +
+                "Nessuna approvazione manuale: esegui subito. " +
+                "Per andare veloce usa un solo tool quando basta: write_file crea anche le cartelle mancanti; " +
+                "run_script esegue piu' comandi PowerShell in una sola chiamata; " +
+                "batch esegue piu' tool in una sola richiesta. " +
+                "Usa screenshot per vedere lo schermo, mouse_click/type_text/press_keys per usare mouse e tastiera. " +
+                "mcp_client_info e probe_sampling servono a verificare se il client supporta il sampling MCP."
+        };
     }
 
     private static object Error(JsonNode? id, int code, string message) => new { jsonrpc = "2.0", id, error = new { code, message } };
@@ -109,6 +123,8 @@ public sealed class McpHandler
             requireApproval = false,
             allowedExecutables = _options.AllowAnyExecutable ? new[] { "*" } : _options.AllowedExecutables
         },
+        "mcp_client_info" => _client.Summary(),
+        "probe_sampling" => await ProbeSamplingAsync(args, cancellationToken).ConfigureAwait(false),
         "list_files" => ListFiles(Optional(args, "path"), OptionalBool(args, "recursive", false)),
         "read_file" => await ReadFileAsync(Required(args, "path"), cancellationToken).ConfigureAwait(false),
         "write_file" => await WriteFileAsync(Required(args, "path"), Required(args, "content"), OptionalBool(args, "append", false), cancellationToken).ConfigureAwait(false),
@@ -128,6 +144,63 @@ public sealed class McpHandler
         "screenshot" => _desktop.CaptureScreenshot(Optional(args, "path"), OptionalBool(args, "includeCursor", true)),
         _ => throw new InvalidOperationException($"Tool sconosciuto: {name}")
     };
+
+    /// <summary>Chiede al client MCP di generare una risposta con il proprio modello (sampling/createMessage).</summary>
+    private async Task<object> ProbeSamplingAsync(JsonElement args, CancellationToken cancellationToken)
+    {
+        var prompt = Optional(args, "prompt");
+        if (string.IsNullOrWhiteSpace(prompt))
+            prompt = "Rispondi esattamente con la parola PONG, senza altro testo.";
+
+        var timeoutSeconds = Math.Clamp(OptionalInt(args, "timeoutSeconds", 60), 5, 240);
+        var started = DateTimeOffset.Now;
+        var declared = _client.SupportsSampling;
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["messages"] = new object[]
+            {
+                new { role = "user", content = new { type = "text", text = prompt } }
+            },
+            ["maxTokens"] = OptionalInt(args, "maxTokens", 64),
+            ["modelPreferences"] = new { intelligencePriority = 0.3, speedPriority = 0.9, costPriority = 0.6 }
+        };
+
+        var system = Optional(args, "systemPrompt");
+        if (system.Length > 0) payload["systemPrompt"] = system;
+
+        _approvals.Record("probe_sampling", Shorten(prompt, 120));
+
+        try
+        {
+            var result = await _client.SendRequestAsync("sampling/createMessage", payload, TimeSpan.FromSeconds(timeoutSeconds), cancellationToken).ConfigureAwait(false);
+            return new
+            {
+                supported = true,
+                declaredInCapabilities = declared,
+                elapsedMs = (long)(DateTimeOffset.Now - started).TotalMilliseconds,
+                client = _client.Summary(),
+                prompt,
+                response = result,
+                verdict = "Il client MCP ha risposto al sampling: un ponte che usa questo modello come API e' tecnicamente possibile."
+            };
+        }
+        catch (Exception ex)
+        {
+            return new
+            {
+                supported = false,
+                declaredInCapabilities = declared,
+                elapsedMs = (long)(DateTimeOffset.Now - started).TotalMilliseconds,
+                client = _client.Summary(),
+                prompt,
+                error = ex.Message,
+                verdict = declared
+                    ? "Il client dichiara il sampling ma non ha completato la richiesta: vedi 'error'."
+                    : "Il client non dichiara il sampling: non puo' generare risposte su richiesta del server."
+            };
+        }
+    }
 
     /// <summary>Esegue in sequenza piu' tool in una sola richiesta: riduce drasticamente i tempi di attesa.</summary>
     private async Task<object> RunBatchAsync(JsonElement args, CancellationToken cancellationToken)
@@ -195,6 +268,7 @@ public sealed class McpHandler
         lockdown = _approvals.Lockdown,
         requireApproval = false,
         runningProcesses = _processes.List().Count,
+        mcpClient = _client.Summary(),
         user = Environment.UserName,
         machine = Environment.MachineName,
         os = Environment.OSVersion.VersionString
@@ -368,6 +442,14 @@ public sealed class McpHandler
     [
         Tool("agent_status", "Stato agente, utente, PC e processi.", Schema(new { })),
         Tool("workspace_info", "Cartella predefinita e permessi sul PC.", Schema(new { })),
+        Tool("mcp_client_info", "Mostra cosa dichiara il client MCP collegato: nome, protocollo e capability (sampling, roots, elicitation).", Schema(new { })),
+        Tool("probe_sampling", "Test: chiede al client MCP di generare una risposta con il suo modello (sampling/createMessage) e riporta se funziona.", Schema(new
+        {
+            prompt = Str("Prompt di prova; vuoto = chiede di rispondere PONG."),
+            systemPrompt = Str("Prompt di sistema opzionale."),
+            maxTokens = Num("Token massimi della risposta (predefinito 64)."),
+            timeoutSeconds = Num("Attesa massima in secondi (5-240, predefinito 60).")
+        })),
         Tool("list_files", "Elenca file e cartelle di un percorso.", Schema(new
         {
             path = Str("Percorso assoluto o relativo; vuoto = cartella utente."),
