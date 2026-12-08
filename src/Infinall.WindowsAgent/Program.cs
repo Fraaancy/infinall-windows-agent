@@ -66,7 +66,7 @@ app.MapGet("/health", (ApprovalService approvals) => Results.Ok(new
 }));
 
 // Canale SSE persistente: permette al server di inviare richieste al client (es. sampling).
-app.MapGet("/mcp", async (HttpContext context, ClientBridge bridge) =>
+app.MapGet("/mcp", async Task<IResult> (HttpContext context, ClientBridge bridge) =>
 {
     var token = agentOptions.AccessToken;
     if (string.IsNullOrWhiteSpace(token) || !IsAuthorized(context, token))
@@ -81,7 +81,7 @@ app.MapGet("/mcp", async (HttpContext context, ClientBridge bridge) =>
     return await OpenListeningStreamAsync(context, bridge);
 });
 
-app.MapPost("/mcp", async (HttpContext context, McpHandler handler, AuditLog audit, ClientBridge bridge) =>
+app.MapPost("/mcp", async Task<IResult> (HttpContext context, McpHandler handler, AuditLog audit, ClientBridge bridge) =>
 {
     var token = agentOptions.AccessToken;
     if (string.IsNullOrWhiteSpace(token) || token == "CHANGE_ME" || token.Length < 24)
@@ -128,13 +128,13 @@ app.MapPost("/mcp", async (HttpContext context, McpHandler handler, AuditLog aud
 
             return responses.Count == 0
                 ? Results.StatusCode(StatusCodes.Status202Accepted)
-                : await WriteAsync(context, responses, jsonOptions);
+                : JsonResponse(responses, jsonOptions);
         }
 
         var response = await handler.HandleAsync(root, context.RequestAborted);
         return response is null
             ? Results.StatusCode(StatusCodes.Status202Accepted)
-            : await WriteAsync(context, response, jsonOptions);
+            : JsonResponse(response, jsonOptions);
     }
 });
 
@@ -198,6 +198,9 @@ static bool IsAuthorized(HttpContext context, string token)
     var expected = Encoding.UTF8.GetBytes(token);
     return CryptographicOperations.FixedTimeEquals(supplied, expected);
 }
+
+static IResult JsonResponse(object value, JsonSerializerOptions options, int statusCode = StatusCodes.Status200OK) =>
+    Results.Text(JsonSerializer.Serialize(value, options), "application/json; charset=utf-8", Encoding.UTF8, statusCode);
 
 // Il client risponde alle richieste del server con un POST normale: qui le smistiamo.
 static bool TryHandleClientResponses(JsonElement root, ClientBridge bridge)
