@@ -86,7 +86,7 @@ public sealed class McpHandler
             instructions =
                 $"Agente Windows con pieno accesso al PC di {Environment.UserName} ({Environment.MachineName}). " +
                 $"Cartella predefinita: {_guard.Root}. Percorsi assoluti consentiti su tutti i dischi. " +
-                "Nessuna approvazione manuale: esegui subito. " +
+                $"Modalita' di sicurezza: {ApprovalService.ModeLabel(_approvals.Mode)}. " +
                 "Per andare veloce usa un solo tool quando basta: write_file crea anche le cartelle mancanti; " +
                 "run_script esegue piu' comandi PowerShell in una sola chiamata; " +
                 "batch esegue piu' tool in una sola richiesta. " +
@@ -101,6 +101,8 @@ public sealed class McpHandler
     {
         var name = parameters.GetProperty("name").GetString() ?? throw new InvalidOperationException("Nome del tool mancante.");
         var args = parameters.TryGetProperty("arguments", out var a) ? a : default;
+
+        _approvals.EnsureToolAllowed(name);
 
         if (string.Equals(name, "batch", StringComparison.OrdinalIgnoreCase))
             return await RunBatchAsync(args, cancellationToken).ConfigureAwait(false);
@@ -121,6 +123,8 @@ public sealed class McpHandler
             unrestrictedFileSystem = _guard.Unrestricted,
             allowAnyExecutable = _options.AllowAnyExecutable,
             requireApproval = false,
+            securityMode = _approvals.Mode.ToString().ToLowerInvariant(),
+            securityModeLabel = ApprovalService.ModeLabel(_approvals.Mode),
             allowedExecutables = _options.AllowAnyExecutable ? new[] { "*" } : _options.AllowedExecutables
         },
         "mcp_client_info" => _client.Summary(),
@@ -220,6 +224,7 @@ public sealed class McpHandler
 
             try
             {
+                _approvals.EnsureToolAllowed(tool!);
                 var value = await ExecuteAsync(tool!, stepArgs, cancellationToken).ConfigureAwait(false);
                 results.Add(new { tool, ok = true, result = value });
             }
@@ -266,6 +271,8 @@ public sealed class McpHandler
         allowAnyExecutable = _options.AllowAnyExecutable,
         desktopAutomation = true,
         lockdown = _approvals.Lockdown,
+        securityMode = _approvals.Mode.ToString().ToLowerInvariant(),
+        securityModeLabel = ApprovalService.ModeLabel(_approvals.Mode),
         requireApproval = false,
         runningProcesses = _processes.List().Count,
         mcpClient = _client.Summary(),

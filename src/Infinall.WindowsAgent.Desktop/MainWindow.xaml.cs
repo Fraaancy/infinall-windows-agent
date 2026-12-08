@@ -57,6 +57,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeSettingsPage();
 
         Title = "Infinall Windows Agent";
         SystemBackdrop = new MicaBackdrop();
@@ -147,6 +148,7 @@ public sealed partial class MainWindow : Window
             }
 
             SetAgentState($"Attivo · porta {_settings.McpPort}");
+            _ = ApplySavedSecurityModeAsync();
             await EnsureNgrokAndStartTunnelAsync();
         }
         catch (Exception ex)
@@ -818,19 +820,9 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- Barra laterale
 
-    private void Home_Click(object sender, RoutedEventArgs e) => InfinallWeb.Source = PortalUri;
+    private void Home_Click(object sender, RoutedEventArgs e) { ShowBrowser(); InfinallWeb.Source = PortalUri; }
 
     private void Reload_Click(object sender, RoutedEventArgs e) => InfinallWeb.Reload();
-
-    private async void Settings_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var folder = await StorageFolder.GetFolderFromPathAsync(DesktopSettings.SettingsDirectory);
-            await Windows.System.Launcher.LaunchFolderAsync(folder);
-        }
-        catch (Exception ex) { await ShowMessageAsync("Impostazioni non disponibili", ex.Message); }
-    }
 
     private async void McpConnection_Click(object sender, RoutedEventArgs e)
     {

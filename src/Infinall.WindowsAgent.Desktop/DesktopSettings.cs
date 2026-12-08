@@ -19,6 +19,9 @@ internal sealed class DesktopSettings
     public string NgrokAuthToken { get; set; } = string.Empty;
     public string NgrokDomain { get; set; } = string.Empty;
 
+    /// <summary>Modalita' di sicurezza scelta in Impostazioni: free, prudent, blocked, paused.</summary>
+    public string SecurityMode { get; set; } = "free";
+
     public static string SettingsDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "InfinallWindowsAgent");

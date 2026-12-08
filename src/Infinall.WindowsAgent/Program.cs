@@ -143,6 +143,8 @@ app.MapGet("/panel/state", (ApprovalService approvals, AuditLog audit, ProcessRe
 {
     workspace = guard.Root,
     lockdown = approvals.Lockdown,
+    mode = approvals.Mode.ToString().ToLowerInvariant(),
+    modeLabel = ApprovalService.ModeLabel(approvals.Mode),
     requireApproval = agentOptions.RequireApproval,
     mcpPort = agentOptions.McpPort,
     panelPort = agentOptions.PanelPort,
@@ -163,6 +165,15 @@ app.MapPost("/panel/lockdown", (LockdownRequest request, ApprovalService approva
 {
     approvals.SetLockdown(request.Enabled);
     return Results.Ok(new { lockdown = approvals.Lockdown });
+});
+
+app.MapPost("/panel/mode", (ModeRequest request, ApprovalService approvals) =>
+{
+    if (!Enum.TryParse<AgentMode>(request.Mode, ignoreCase: true, out var mode))
+        return Results.BadRequest(new { error = "Modalita' non valida. Usa free, prudent, blocked o paused." });
+
+    approvals.SetMode(mode);
+    return Results.Ok(new { mode = approvals.Mode.ToString().ToLowerInvariant(), label = ApprovalService.ModeLabel(approvals.Mode) });
 });
 
 app.MapPost("/panel/processes/stop-all", (ProcessRegistry processes, AuditLog audit) =>
@@ -326,3 +337,4 @@ static async Task<IResult> OpenListeningStreamAsync(HttpContext context, ClientB
 }
 
 internal sealed record LockdownRequest(bool Enabled);
+internal sealed record ModeRequest(string Mode);
